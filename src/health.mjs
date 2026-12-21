@@ -309,13 +309,24 @@ function hasNvmClaude(homeDir) {
   }
 }
 
+const PROVIDER_CONNECT_COMMANDS = {
+  antigravity: "agy login",
+  claude: "claude login",
+  codex: "codex login",
+};
+
 export function probeAllUsage({
   homeDir = os.homedir(),
   health = null,
   modelFallbacks = DEFAULT_MODEL_FALLBACKS,
+  workerOrder = DEFAULT_WORKER_ORDER,
   execSyncFn = spawnSync,
   nowS = Date.now() / 1000,
 } = {}) {
+  const rankOf = (prov) => {
+    const idx = workerOrder.indexOf(prov);
+    return idx >= 0 ? idx + 1 : workerOrder.length + 1;
+  };
   const fbStates = (provider) => {
     const out = {};
     for (const m of modelFallbacks[provider] || []) {
@@ -353,6 +364,8 @@ export function probeAllUsage({
         quota_summary: summary,
         quota_groups: groups,
         model_fallbacks: fbStates("antigravity"),
+        connect_command: PROVIDER_CONNECT_COMMANDS.antigravity,
+        failover_rank: rankOf("antigravity"),
       });
     } else if (provider === "claude") {
       const installed = Boolean(
@@ -384,6 +397,8 @@ export function probeAllUsage({
         quota_summary: summary,
         quota_groups: [],
         model_fallbacks: fbStates("claude"),
+        connect_command: PROVIDER_CONNECT_COMMANDS.claude,
+        failover_rank: rankOf("claude"),
       });
     } else if (provider === "codex") {
       const installed = Boolean(
@@ -406,6 +421,8 @@ export function probeAllUsage({
         quota_summary: summary,
         quota_groups: [],
         model_fallbacks: fbStates("codex"),
+        connect_command: PROVIDER_CONNECT_COMMANDS.codex,
+        failover_rank: rankOf("codex"),
       });
     }
   }

@@ -398,7 +398,12 @@ export class ThreadManager {
   }
 
   getUsage() {
-    const opts = { homeDir: this.homeDir, health: this.health, modelFallbacks: DEFAULT_MODEL_FALLBACKS };
+    const opts = {
+      homeDir: this.homeDir,
+      health: this.health,
+      modelFallbacks: DEFAULT_MODEL_FALLBACKS,
+      workerOrder: this.workerOrder,
+    };
     if (this._execSyncFn) opts.execSyncFn = this._execSyncFn;
     return probeAllUsage(opts);
   }

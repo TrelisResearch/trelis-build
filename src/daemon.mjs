@@ -152,6 +152,7 @@ export class RunnerDaemon {
             machine: this.machineName,
             repos: this.manager.listRepos(),
             projects: this.manager.listProjects(),
+            worker_order: this.manager.workerOrder,
             usage: this.manager.getUsage(),
             threads: this.manager.listThreads().slice(0, 25),
           }),

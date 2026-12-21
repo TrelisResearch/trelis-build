@@ -150,6 +150,8 @@ test("probeAllUsage reports safe snapshots without returning secret tokens", () 
   assert.equal(JSON.stringify(snaps).includes("secret-access-token"), false);
   const codex = snaps.find((s) => s.provider === "codex");
   assert.equal(codex.logged_in, true);
+  assert.equal(codex.connect_command, "codex login");
+  assert.equal(codex.failover_rank, 3);
 });
 
 test("discoverRepos finds 1-level and 2-level nested git repos while skipping hidden and OS dirs", () => {
