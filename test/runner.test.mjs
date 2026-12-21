@@ -1,0 +1,150 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { ProviderHealth, modelSteps, probeAllUsage } from "../src/health.mjs";
+import {
+  SUBSCRIPTION_STRIPPED_ENV_VARS,
+  buildSubscriptionEnv,
+  runTurnWithFailover,
+} from "../src/providers.mjs";
+import { ThreadManager } from "../src/threads.mjs";
+import { cleanTurnText, discoverRecentSessions } from "../src/transcripts.mjs";
+
+function makeTempDir(prefix = "trelis-build-test-") {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+test("subscription billing firewall strips all 4 pay-as-you-go API keys", () => {
+  const baseEnv = {
+    PATH: "/usr/bin",
+    OPENAI_API_KEY: "sk-openai",
+    ANTHROPIC_API_KEY: "sk-ant",
+    GEMINI_API_KEY: "AIza-gem",
+    GOOGLE_API_KEY: "AIza-goog",
+    KEEP_ME: "yes",
+  };
+  const env = buildSubscriptionEnv("claude", { baseEnv });
+  for (const k of SUBSCRIPTION_STRIPPED_ENV_VARS) {
+    assert.equal(k in env, false, `${k} should be stripped`);
+  }
+  assert.equal(env.KEEP_ME, "yes");
+  assert.equal(env.BWV_AGENT_PROVIDER, "claude");
+});
+
+test("two-tier model and cross-provider failover with transcript handoff", async () => {
+  const tmp = makeTempDir();
+  const health = new ProviderHealth(path.join(tmp, "health.json"));
+  const calls = [];
+  const fakeRunner = async (exe, args) => {
+    calls.push([path.basename(exe), args]);
+    if (calls.length === 1) {
+      return { exitCode: 1, stdout: "", stderr: "rate limit 429" };
+    }
+    if (calls.length === 2) {
+      return { exitCode: 1, stdout: "", stderr: "quota_exhausted" };
+    }
+    return {
+      exitCode: 0,
+      stdout: JSON.stringify({ type: "result", session_id: "sess-claude-1", result: "Fixed on Claude." }),
+      stderr: "",
+    };
+  };
+
+  const res = await runTurnWithFailover("fix the bug", {
+    workdir: tmp,
+    preferredProvider: "antigravity",
+    workerOrder: ["antigravity", "claude", "codex"],
+    health,
+    homeDir: tmp,
+    runner: fakeRunner,
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.provider, "claude");
+  assert.equal(res.session_id, "sess-claude-1");
+  assert.equal(res.reply_text, "Fixed on Claude.");
+  assert.equal(res.attempts.length, 3);
+  assert.equal(health.stateLabel("antigravity"), "cooling_down");
+  assert.equal(health.stateLabel("antigravity/claude-opus-5-5-high"), "cooling_down");
+  assert.equal(health.stateLabel("claude"), "ok");
+});
+
+test("modelSteps assigns distinct health keys for intra-provider fallbacks", () => {
+  const steps = modelSteps(
+    ["antigravity", "claude"],
+    { antigravity: "gemini-4-neon-high", claude: "claude-fable-5-2" },
+    { antigravity: ["claude-opus-5-5-high"], claude: ["claude-opus-5-5"] },
+  );
+  assert.deepEqual(
+    steps.map((s) => s.healthKey),
+    ["antigravity", "antigravity/claude-opus-5-5-high", "claude", "claude/claude-opus-5-5"],
+  );
+});
+
+test("transcript cleaning strips Claude XML noise and discovers recent sessions", () => {
+  assert.equal(
+    cleanTurnText("<system-reminder>secret noise</system-reminder>Real user question"),
+    "Real user question",
+  );
+
+  const home = makeTempDir();
+  const projDir = path.join(home, ".claude", "projects", "-Users-dev-myrepo");
+  fs.mkdirSync(projDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(projDir, "abc12345.jsonl"),
+    [
+      JSON.stringify({ type: "user", cwd: "/Users/dev/myrepo", message: { role: "user", content: "Ship the CLI" } }),
+      JSON.stringify({ type: "assistant", message: { role: "assistant", content: "Done." } }),
+    ].join("\n"),
+    "utf8",
+  );
+  // Subagent file must be ignored
+  fs.writeFileSync(
+    path.join(projDir, "agent-sub1.jsonl"),
+    JSON.stringify({ type: "user", message: { role: "user", content: "subagent" } }),
+    "utf8",
+  );
+
+  const found = discoverRecentSessions({ homeDir: home });
+  assert.equal(found.length, 1);
+  assert.equal(found[0].provider, "claude");
+  assert.equal(found[0].sessionId, "abc12345");
+  assert.equal(found[0].repo, "myrepo");
+  assert.equal(found[0].title, "Ship the CLI");
+});
+
+test("ThreadManager creates, renames, inspects, and archives threads", () => {
+  const tmp = makeTempDir();
+  const repoDir = path.join(tmp, "demo-repo");
+  fs.mkdirSync(repoDir);
+  const mgr = new ThreadManager([repoDir], { stateDir: path.join(tmp, "state"), homeDir: tmp, discoverExternal: false });
+
+  const th = mgr.createThread({ title: "Initial title", repo: "demo-repo", provider: "codex" });
+  assert.equal(th.repo, "demo-repo");
+  assert.equal(th.provider, "codex");
+
+  const renamed = mgr.renameThread(th.thread_id, "Renamed title");
+  assert.equal(renamed.title, "Renamed title");
+  assert.equal(mgr.listThreads().length, 1);
+
+  mgr.archiveThread(th.thread_id);
+  assert.equal(mgr.listThreads().length, 0);
+});
+
+test("probeAllUsage reports safe snapshots without returning secret tokens", () => {
+  const home = makeTempDir();
+  fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
+  fs.writeFileSync(
+    path.join(home, ".codex", "auth.json"),
+    JSON.stringify({ tokens: { access_token: "secret-access-token" } }),
+    "utf8",
+  );
+  const snaps = probeAllUsage({ homeDir: home, execSyncFn: () => ({ status: 1, stdout: "", stderr: "" }) });
+  assert.equal(snaps.length, 3);
+  assert.equal(JSON.stringify(snaps).includes("secret-access-token"), false);
+  const codex = snaps.find((s) => s.provider === "codex");
+  assert.equal(codex.logged_in, true);
+});
