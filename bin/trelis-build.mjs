@@ -93,6 +93,21 @@ function loadOrCreateToken(explicitToken) {
   return fresh;
 }
 
+function loadOrCreateMachineId() {
+  const dir = configDir();
+  const file = path.join(dir, "machine_id");
+  try {
+    const existing = fs.readFileSync(file, "utf8").trim();
+    if (existing) return existing;
+  } catch {
+    // create fresh machine_id
+  }
+  const fresh = `m_${crypto.randomBytes(6).toString("hex")}`;
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(file, `${fresh}\n`, { encoding: "utf8", mode: 0o600 });
+  return fresh;
+}
+
 function loadSavedMachineName() {
   const file = path.join(configDir(), "machine");
   try {
@@ -389,8 +404,15 @@ async function main() {
   }
 
   const token = loadOrCreateToken(opts.token);
+  const machineId = loadOrCreateMachineId();
 
   if (!opts.foreground) {
+    const svc = backgroundServiceStatus();
+    if (svc.running) {
+      console.log(`Login background service is already running (${svc.platform}: ${svc.serviceFile}).`);
+      console.log("Not starting a duplicate runner. Use `npx trelis-build status` or `npx trelis-build uninstall` first.");
+      return;
+    }
     await startDetachedAndWaitForPair(opts, repos, manager);
     return;
   }
@@ -402,6 +424,7 @@ async function main() {
     serverUrl: opts.server,
     token,
     machineName: opts.machine,
+    machineId,
     manager,
     onRenameMachine: (newName) => saveMachineName(newName),
     onPairCode: (code, pairUrl) => {

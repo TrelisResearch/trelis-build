@@ -5,10 +5,20 @@
 import WebSocket from "ws";
 
 export class RunnerDaemon {
-  constructor({ serverUrl, token, machineName, manager, onPairCode = null, onRenameMachine = null, onLog = console.log }) {
+  constructor({
+    serverUrl,
+    token,
+    machineName,
+    machineId = "",
+    manager,
+    onPairCode = null,
+    onRenameMachine = null,
+    onLog = console.log,
+  }) {
     this.serverUrl = serverUrl;
     this.token = token;
     this.machineName = machineName;
+    this.machineId = machineId;
     this.manager = manager;
     this.onPairCode = onPairCode;
     this.onRenameMachine = onRenameMachine;
@@ -159,6 +169,7 @@ export class RunnerDaemon {
           JSON.stringify({
             type: "runner.hello",
             machine: this.machineName,
+            machine_id: this.machineId,
             repos: this.manager.listRepos(),
             projects: this.manager.listProjects(),
             worker_order: this.manager.workerOrder,
