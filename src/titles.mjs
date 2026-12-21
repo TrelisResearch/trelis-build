@@ -1,8 +1,8 @@
 /**
- * Native chat title resolvers for Claude Code, OpenAI Codex, and Google Antigravity.
+ * Native chat title, project, and annotation resolvers for Claude Code, OpenAI Codex, and Google Antigravity.
  *
- * Zero native npm dependencies: uses JSONL directly, plus Node 22+ `node:sqlite`
- * or system `sqlite3 -readonly -json` when querying Antigravity / Codex SQLite stores.
+ * Zero native npm dependencies: uses JSONL/JSON directly, plus Node 22+ `node:sqlite`
+ * or system `sqlite3 -readonly -json` / `python3` sqlite3 when querying SQLite stores.
  */
 
 import { spawnSync } from "node:child_process";
@@ -57,6 +57,69 @@ function querySqliteJsonSync(dbPath, sql) {
 }
 
 /**
+ * Load Antigravity Projects (sidebar folders) from `~/.gemini/config/projects/*.json`.
+ * Returns `{ list: Array<{ id, name, repos, isSidecar }>, byId: Map<id, project> }`.
+ */
+export function loadAntigravityProjects({ homeDir = os.homedir() } = {}) {
+  const list = [];
+  const byId = new Map();
+  const projectsDir = path.join(homeDir, ".gemini", "config", "projects");
+  let entries = [];
+  try {
+    entries = fs.readdirSync(projectsDir, { withFileTypes: true });
+  } catch {
+    return { list, byId };
+  }
+
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+    const fp = path.join(projectsDir, entry.name);
+    let obj;
+    try {
+      obj = JSON.parse(fs.readFileSync(fp, "utf8"));
+    } catch {
+      continue;
+    }
+    if (!obj || typeof obj !== "object") continue;
+    const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : entry.name.slice(0, -5);
+    const name = typeof obj.name === "string" ? obj.name.trim() : "";
+    if (!id || !name) continue;
+    const isSidecar = Boolean(obj.sidecar && obj.sidecar.sidecarId && !(obj.projectResources?.resources?.length));
+    const rawResources = Array.isArray(obj.projectResources?.resources) ? obj.projectResources.resources : [];
+    const repos = [];
+    const seenPaths = new Set();
+    for (const res of rawResources) {
+      const uri = res?.gitFolder?.folderUri || res?.folderUri || "";
+      if (typeof uri !== "string" || !uri.trim()) continue;
+      const p = uri.replace(/^file:\/\//, "");
+      if (!p || seenPaths.has(p)) continue;
+      seenPaths.add(p);
+      repos.push({ name: path.basename(p), path: p });
+    }
+    const proj = { id, name, repos, isSidecar };
+    byId.set(id, proj);
+    if (!isSidecar && repos.length > 0) list.push(proj);
+  }
+
+  list.sort((a, b) => a.name.localeCompare(b.name));
+  return { list, byId };
+}
+
+/**
+ * Check if an Antigravity conversation has `archived: true` in its annotation pbtxt.
+ */
+export function isAntigravityArchived(sessionId, { homeDir = os.homedir(), store = "antigravity" } = {}) {
+  if (!sessionId) return false;
+  const annPath = path.join(homeDir, ".gemini", store, "annotations", `${sessionId}.pbtxt`);
+  try {
+    const raw = fs.readFileSync(annPath, "utf8");
+    return /\barchived\s*:\s*true\b/i.test(raw);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Load Codex session titles and subagent IDs from `~/.codex/session_index.jsonl` and `state_5.sqlite`.
  * Returns `{ titles: Map<sessionId, title>, subagentIds: Set<sessionId> }`.
  */
@@ -91,7 +154,7 @@ export function loadCodexMeta({ homeDir = os.homedir() } = {}) {
   if (fs.existsSync(dbPath)) {
     const rows = querySqliteJsonSync(
       dbPath,
-      "SELECT id, source, NULLIF(TRIM(name), '') AS n FROM threads WHERE COALESCE(archived, 0) = 0 ORDER BY updated_at DESC LIMIT 300;",
+      "SELECT id, source, NULLIF(TRIM(name), '') AS n FROM threads WHERE COALESCE(archived, 0) = 0 ORDER BY updated_at DESC LIMIT 400;",
     );
     for (const row of rows) {
       const id = typeof row.id === "string" ? row.id.trim() : "";
@@ -114,39 +177,67 @@ export function loadCodexTitles(opts = {}) {
 }
 
 /**
- * Load Antigravity conversation summaries from `~/.gemini/antigravity/conversation_summaries.db`.
- * Returns Map<conversationId, { title, repo, workdir, isSubagent }>.
+ * Load Antigravity conversation summaries from `~/.gemini/<store>/conversation_summaries.db`.
+ * Supports both `store="antigravity"` (App) and `store="antigravity-cli"` (CLI).
+ * Returns Map<conversationId, { title, preview, project, projectId, repo, workdir, workspaces, isSubagent, lastModifiedMs, source }>.
  */
-export function loadAntigravityMeta({ homeDir = os.homedir() } = {}) {
+export function loadAntigravityMeta({ homeDir = os.homedir(), store = "antigravity", limit = 500 } = {}) {
   const meta = new Map();
-  const dbPath = path.join(homeDir, ".gemini", "antigravity", "conversation_summaries.db");
+  const dbPath = path.join(homeDir, ".gemini", store, "conversation_summaries.db");
   if (!fs.existsSync(dbPath)) return meta;
+  const { byId: projectsById } = loadAntigravityProjects({ homeDir });
   const rows = querySqliteJsonSync(
     dbPath,
-    "SELECT conversation_id, title, workspace_uris, parent_conversation_id, nesting_depth FROM conversation_summaries ORDER BY last_modified_time DESC LIMIT 200;",
+    `SELECT conversation_id, title, preview, workspace_uris, project_id, parent_conversation_id, nesting_depth, last_modified_time FROM conversation_summaries ORDER BY last_modified_time DESC LIMIT ${Number(limit) || 500};`,
   );
+  const source = store === "antigravity-cli" ? "cli" : "app";
   for (const row of rows) {
     const id = typeof row.conversation_id === "string" ? row.conversation_id.trim() : "";
     if (!id) continue;
     const title = typeof row.title === "string" ? row.title.trim() : "";
+    const preview = typeof row.preview === "string" ? row.preview.trim() : "";
+    const projectId = typeof row.project_id === "string" ? row.project_id.trim() : "";
+    const projObj = projectId ? projectsById.get(projectId) : null;
+    const project = projObj ? projObj.name : "";
     const isSubagent = Boolean(
       (typeof row.parent_conversation_id === "string" && row.parent_conversation_id.trim()) ||
         Number(row.nesting_depth || 0) > 0,
     );
-    let workdir = "";
-    let repo = "";
+    const workspacePaths = [];
     if (typeof row.workspace_uris === "string" && row.workspace_uris.trim().startsWith("[")) {
       try {
         const uris = JSON.parse(row.workspace_uris);
-        if (Array.isArray(uris) && typeof uris[0] === "string") {
-          workdir = uris[0].replace(/^file:\/\//, "");
-          repo = workdir ? path.basename(workdir) : "";
+        if (Array.isArray(uris)) {
+          for (const u of uris) {
+            if (typeof u === "string" && u.trim()) {
+              workspacePaths.push(u.replace(/^file:\/\//, ""));
+            }
+          }
         }
       } catch {
         // ignore
       }
     }
-    meta.set(id, { title, repo, workdir, isSubagent });
+    const workspaces = workspacePaths.map((p) => path.basename(p)).filter(Boolean);
+    const workdir = workspacePaths[0] || (projObj?.repos?.[0]?.path || "");
+    const repo = project || workspaces[0] || "";
+    let lastModifiedMs = 0;
+    if (typeof row.last_modified_time === "string" && row.last_modified_time.trim()) {
+      const parsed = Date.parse(row.last_modified_time);
+      if (Number.isFinite(parsed)) lastModifiedMs = parsed;
+    }
+    meta.set(id, {
+      title,
+      preview,
+      project,
+      projectId,
+      repo,
+      workdir,
+      workspaces,
+      isSubagent,
+      lastModifiedMs,
+      source,
+    });
   }
   return meta;
 }

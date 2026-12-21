@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { ProviderHealth, modelSteps, probeAllUsage } from "../src/health.mjs";
-import { discoverRepos } from "../src/repos.mjs";
+import { discoverRepos, listRepoFolders } from "../src/repos.mjs";
 import { renderLinuxUnit, renderMacPlist } from "../src/service.mjs";
 import {
   SUBSCRIPTION_STRIPPED_ENV_VARS,
@@ -223,7 +223,7 @@ test("discoverRecentSessions prefers native Claude custom-title and Codex sessio
   assert.equal(codex.hasNativeTitle, true);
 });
 
-test("buildProviderCommand uses agy -p --output-format json --conversation", () => {
+test("buildProviderCommand uses agy -p --output-format json --conversation and --project", () => {
   const [exe, args] = buildProviderCommand("antigravity", "run tests", {
     executable: "/opt/homebrew/bin/agy",
     sessionId: "conv-123",
@@ -231,4 +231,106 @@ test("buildProviderCommand uses agy -p --output-format json --conversation", () 
   });
   assert.equal(exe, "/opt/homebrew/bin/agy");
   assert.deepEqual(args, ["-p", "--output-format", "json", "--model", "gemini-4-neon-high", "--conversation", "conv-123", "run tests"]);
+
+  const [, newArgs] = buildProviderCommand("antigravity", "start", {
+    executable: "/opt/homebrew/bin/agy",
+    project: "trelis-dialt",
+    model: "gemini-4-neon-high",
+  });
+  assert.deepEqual(newArgs, ["-p", "--output-format", "json", "--model", "gemini-4-neon-high", "--project", "trelis-dialt", "start"]);
+});
+
+test("Claude tool_result blocks are excluded from parsed user turns", () => {
+  const home = makeTempDir();
+  const claudeDir = path.join(home, ".claude", "projects", "-Users-dev-dialt");
+  fs.mkdirSync(claudeDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(claudeDir, "tool-noise-1.jsonl"),
+    [
+      JSON.stringify({
+        type: "user",
+        cwd: "/Users/dev/dialt",
+        message: { role: "user", content: [{ type: "text", text: "Check the PR status" }] },
+      }),
+      JSON.stringify({
+        type: "user",
+        message: { role: "user", content: [{ type: "tool_result", content: "jq - commandline JSON processor" }] },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        message: { role: "assistant", content: [{ type: "text", text: "PR is green." }] },
+      }),
+    ].join("\n"),
+    "utf8",
+  );
+  const found = discoverRecentSessions({ homeDir: home });
+  assert.equal(found.length, 1);
+  assert.equal(found[0].turns.length, 2);
+  assert.equal(found[0].turns.some((t) => t.text.includes("commandline JSON processor")), false);
+});
+
+test("Antigravity projects, archived annotations, dual App/CLI discovery, and disk search work end-to-end", () => {
+  const home = makeTempDir();
+  const projDir = path.join(home, ".gemini", "config", "projects");
+  fs.mkdirSync(projDir, { recursive: true });
+  const repoA = path.join(home, "soc2-evidence");
+  const repoB = path.join(home, "dialt");
+  fs.mkdirSync(path.join(repoA, "docs"), { recursive: true });
+  fs.mkdirSync(path.join(repoB, "training"), { recursive: true });
+  fs.writeFileSync(
+    path.join(projDir, "proj-1.json"),
+    JSON.stringify({
+      id: "proj-1",
+      name: "trelis-dialt",
+      projectResources: {
+        resources: [
+          { gitFolder: { folderUri: `file://${repoA}` } },
+          { gitFolder: { folderUri: `file://${repoB}` } },
+        ],
+      },
+    }),
+    "utf8",
+  );
+
+  // Create an Antigravity CLI brain transcript too
+  const cliLogDir = path.join(home, ".gemini", "antigravity-cli", "brain", "cli-conv-1", ".system_generated", "logs");
+  fs.mkdirSync(cliLogDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(cliLogDir, "transcript.jsonl"),
+    [
+      JSON.stringify({ type: "USER_INPUT", content: "Run CLI check" }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", content: "CLI check passed." }),
+    ].join("\n"),
+    "utf8",
+  );
+
+  // Create an archived App brain transcript that must be skipped
+  const appLogDir = path.join(home, ".gemini", "antigravity", "brain", "app-arch-1", ".system_generated", "logs");
+  const annDir = path.join(home, ".gemini", "antigravity", "annotations");
+  fs.mkdirSync(appLogDir, { recursive: true });
+  fs.mkdirSync(annDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(appLogDir, "transcript.jsonl"),
+    JSON.stringify({ type: "USER_INPUT", content: "Old archived chat" }) + "\n",
+    "utf8",
+  );
+  fs.writeFileSync(path.join(annDir, "app-arch-1.pbtxt"), 'title:"Archived" archived:true\n', "utf8");
+
+  const mgr = new ThreadManager([repoB], { stateDir: path.join(home, "state"), homeDir: home, discoverExternal: true });
+  const projects = mgr.listProjects();
+  assert.equal(projects.length, 1);
+  assert.equal(projects[0].name, "trelis-dialt");
+
+  const threads = mgr.listThreads();
+  assert.equal(threads.length, 1);
+  assert.equal(threads[0].provider, "antigravity");
+  assert.equal(threads[0].source, "cli");
+
+  const projFolders = mgr.listFolders({ repo: "trelis-dialt" });
+  assert.equal(projFolders.project, "trelis-dialt");
+  assert.equal(projFolders.repos.length, 2);
+
+  const repoFolders = listRepoFolders(repoB);
+  assert.equal(repoFolders.entries.some((e) => e.name === "training" && e.type === "dir"), true);
+  assert.throws(() => listRepoFolders(repoB, { subpath: "../soc2-evidence" }), /escapes/);
 });

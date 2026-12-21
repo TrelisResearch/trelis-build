@@ -20,7 +20,23 @@ export class RunnerDaemon {
 
   async handleRpc(method, params = {}) {
     if (method === "repos.list") return this.manager.listRepos();
+    if (method === "projects.list") return this.manager.listProjects();
+    if (method === "folders.list") {
+      return this.manager.listFolders({
+        repo: String(params.repo || ""),
+        subpath: String(params.subpath || ""),
+        depth: Number(params.depth || 2),
+      });
+    }
     if (method === "threads.list") return this.manager.listThreads();
+    if (method === "threads.search") {
+      return this.manager.searchThreads({
+        query: String(params.query || ""),
+        project: String(params.project || ""),
+        provider: String(params.provider || ""),
+        limit: Number(params.limit || 15),
+      });
+    }
     if (method === "threads.create") {
       return this.manager.createThread({
         title: String(params.title || ""),
@@ -135,8 +151,9 @@ export class RunnerDaemon {
             type: "runner.hello",
             machine: this.machineName,
             repos: this.manager.listRepos(),
+            projects: this.manager.listProjects(),
             usage: this.manager.getUsage(),
-            threads: this.manager.listThreads().slice(0, 12),
+            threads: this.manager.listThreads().slice(0, 25),
           }),
         );
         this._pingTimer = setInterval(() => {

@@ -219,7 +219,7 @@ export function extractReplyText(provider, stdout, { sessionId = "" } = {}) {
 export function buildProviderCommand(
   provider,
   prompt,
-  { executable, sessionId = null, title = "", model = null } = {},
+  { executable, sessionId = null, title = "", model = null, project = "" } = {},
 ) {
   const prov = normalizeProvider(provider);
   const chosenModel = String(model || DEFAULT_PROVIDER_MODELS[prov] || "").trim();
@@ -228,6 +228,7 @@ export function buildProviderCommand(
       const args = ["-p", "--output-format", "json"];
       if (chosenModel) args.push("--model", chosenModel);
       if (sessionId) args.push("--conversation", sessionId);
+      else if (project) args.push("--project", project);
       args.push(prompt);
       return [executable, args];
     }
@@ -307,6 +308,8 @@ export async function runTurnWithFailover(
     modelFallbacks = null,
     sessionId = null,
     sessionProvider = null,
+    sessionSource = "",
+    project = "",
     title = "",
     timeoutMs = 600_000,
     health = null,
@@ -342,7 +345,15 @@ export async function runTurnWithFailover(
 
   for (let idx = 0; idx < runSteps.length; idx += 1) {
     const { provider, model, healthKey } = runSteps[idx];
-    const sameSession = Boolean(sessionId && provider === originProvider);
+    const exe = resolveProviderBinary(provider, { homeDir });
+    // `agy` CLI stores sessions in `~/.gemini/antigravity-cli`, separate from the Antigravity App store.
+    // Hand off App transcripts cleanly into a new CLI turn under the same project instead of failing resume.
+    const appToAgyHandoff =
+      provider === "antigravity" &&
+      originProvider === "antigravity" &&
+      sessionSource === "app" &&
+      path.basename(exe) === "agy";
+    const sameSession = Boolean(sessionId && provider === originProvider && !appToAgyHandoff);
     const activeSid = sameSession ? sessionId : null;
     let effectivePrompt = prompt;
     let handedOffFrom = "";
@@ -353,13 +364,13 @@ export async function runTurnWithFailover(
 
     if (idx > 0 && onSwitch) onSwitch(provider, model, lastError);
 
-    const exe = resolveProviderBinary(provider, { homeDir });
     const env = buildSubscriptionEnv(provider, { executable: exe, homeDir });
     const [cmdExe, cmdArgs] = buildProviderCommand(provider, effectivePrompt, {
       executable: exe,
       sessionId: activeSid,
       title,
       model,
+      project,
     });
     if (provider === "claude" && sessionId && !sameSession && originProvider) {
       const tpath = locateTranscript(originProvider, sessionId, { homeDir });

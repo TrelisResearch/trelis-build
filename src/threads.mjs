@@ -1,5 +1,6 @@
 /**
- * Local thread registry with automatic external session discovery and proactive completion/failover events.
+ * Local thread registry with automatic external session discovery, disk search,
+ * Antigravity project mapping, folder inspection, and proactive completion/failover events.
  */
 
 import crypto from "node:crypto";
@@ -9,11 +10,14 @@ import path from "node:path";
 
 import { DEFAULT_MODEL_FALLBACKS, DEFAULT_WORKER_ORDER, ProviderHealth, probeAllUsage } from "./health.mjs";
 import { normalizeProvider, runTurnWithFailover } from "./providers.mjs";
+import { listRepoFolders } from "./repos.mjs";
+import { loadAntigravityProjects } from "./titles.mjs";
 import {
   discoverRecentSessions,
   isRecentlyActive,
   locateTranscript,
   parseJsonlTurns,
+  searchDiskSessions,
 } from "./transcripts.mjs";
 
 export class ThreadManager {
@@ -65,9 +69,12 @@ export class ThreadManager {
         this._threads.set(String(item.thread_id), {
           thread_id: String(item.thread_id),
           title: String(item.title || item.thread_id),
+          project: String(item.project || ""),
+          workspaces: Array.isArray(item.workspaces) ? item.workspaces.map(String) : [],
           repo: String(item.repo || ""),
           workdir: String(item.workdir || ""),
           provider: String(item.provider || this.workerOrder[0]),
+          source: String(item.source || "cli"),
           model: String(item.model || ""),
           session_id: String(item.session_id || ""),
           status: item.status === "running" ? "idle" : String(item.status || "idle"),
@@ -105,9 +112,12 @@ export class ThreadManager {
     return {
       thread_id: th.thread_id,
       title: th.title,
+      project: th.project || "",
+      workspaces: Array.isArray(th.workspaces) ? th.workspaces : [],
       repo: th.repo,
       workdir: th.workdir,
       provider: th.provider,
+      source: th.source || "cli",
       model: th.model,
       session_id: th.session_id,
       status: th.status,
@@ -118,48 +128,79 @@ export class ThreadManager {
     };
   }
 
-  syncLocalSessions({ maxAgeHours = 24, limit = 12 } = {}) {
-    const discovered = discoverRecentSessions({ homeDir: this.homeDir, maxAgeHours, limit });
+  _archivedSessionKeys() {
+    const keys = new Set();
+    for (const th of this._threads.values()) {
+      if (th.archived && th.session_id) {
+        keys.add(`${th.provider}:${th.session_id}`);
+      }
+    }
+    return keys;
+  }
+
+  _upsertDiscoveredItem(item, bySession) {
+    const key = `${item.provider}:${item.sessionId}`;
+    const existing = bySession.get(key);
+    if (existing) {
+      if (item.lastUpdated > existing.last_updated) {
+        existing.last_updated = item.lastUpdated;
+        if (item.turns && item.turns.length) existing.turns = [...item.turns];
+      }
+      if (item.project && !existing.project) existing.project = item.project;
+      if (item.workspaces && item.workspaces.length) existing.workspaces = [...item.workspaces];
+      if (item.project && existing.discovered) existing.repo = item.project;
+      if (item.source) existing.source = item.source;
+      if (existing.discovered && item.title && item.title !== existing.title) {
+        existing.title = item.title;
+        existing.has_native_title = Boolean(item.hasNativeTitle);
+      }
+      return { thread: existing, added: false };
+    }
+
+    let tid = `ext-${item.provider.slice(0, 2)}-${item.sessionId.slice(0, 6)}`;
+    if (this._threads.has(tid)) {
+      tid = `ext-${item.provider.slice(0, 2)}-${crypto.randomBytes(3).toString("hex")}`;
+    }
+    const created = {
+      thread_id: tid,
+      title: item.title,
+      project: item.project || "",
+      workspaces: Array.isArray(item.workspaces) ? [...item.workspaces] : [],
+      repo: item.repo,
+      workdir: item.workdir,
+      provider: item.provider,
+      source: item.source || "cli",
+      model: "",
+      session_id: item.sessionId,
+      status: "idle",
+      last_updated: item.lastUpdated,
+      last_error: "",
+      turns: Array.isArray(item.turns) ? [...item.turns] : [],
+      discovered: true,
+      has_native_title: Boolean(item.hasNativeTitle),
+      archived: false,
+    };
+    this._threads.set(tid, created);
+    bySession.set(key, created);
+    return { thread: created, added: true };
+  }
+
+  syncLocalSessions({ maxAgeHours = 72, limit = 40 } = {}) {
+    const excludeSessionKeys = this._archivedSessionKeys();
+    const discovered = discoverRecentSessions({
+      homeDir: this.homeDir,
+      maxAgeHours,
+      limit,
+      excludeSessionKeys,
+    });
     const bySession = new Map();
     for (const th of this._threads.values()) {
       if (th.session_id) bySession.set(`${th.provider}:${th.session_id}`, th);
     }
     let added = 0;
     for (const item of discovered) {
-      const key = `${item.provider}:${item.sessionId}`;
-      const existing = bySession.get(key);
-      if (existing) {
-        if (item.lastUpdated > existing.last_updated) {
-          existing.last_updated = item.lastUpdated;
-          existing.turns = [...item.turns];
-        }
-        if (existing.discovered && item.title && item.title !== existing.title) {
-          existing.title = item.title;
-          existing.has_native_title = Boolean(item.hasNativeTitle);
-        }
-        continue;
-      }
-      let tid = `ext-${item.provider.slice(0, 2)}-${item.sessionId.slice(0, 6)}`;
-      if (this._threads.has(tid)) {
-        tid = `ext-${item.provider.slice(0, 2)}-${crypto.randomBytes(3).toString("hex")}`;
-      }
-      this._threads.set(tid, {
-        thread_id: tid,
-        title: item.title,
-        repo: item.repo,
-        workdir: item.workdir,
-        provider: item.provider,
-        model: "",
-        session_id: item.sessionId,
-        status: "idle",
-        last_updated: item.lastUpdated,
-        last_error: "",
-        turns: [...item.turns],
-        discovered: true,
-        has_native_title: Boolean(item.hasNativeTitle),
-        archived: false,
-      });
-      added += 1;
+      const res = this._upsertDiscoveredItem(item, bySession);
+      if (res.added) added += 1;
     }
     return added;
   }
@@ -174,27 +215,144 @@ export class ThreadManager {
     }
   }
 
+  listProjects() {
+    return loadAntigravityProjects({ homeDir: this.homeDir }).list;
+  }
+
   _resolveRepo(repo) {
-    if (!this.repos.size) throw new Error("No repositories registered with this runner.");
     if (!repo) {
+      if (!this.repos.size) throw new Error("No repositories registered with this runner.");
       const [name, repoPath] = this.repos.entries().next().value;
-      return { name, repoPath };
+      return { name, repoPath, project: "" };
     }
-    if (this.repos.has(repo)) return { name: repo, repoPath: this.repos.get(repo) };
+    if (this.repos.has(repo)) return { name: repo, repoPath: this.repos.get(repo), project: "" };
     const low = String(repo).trim().toLowerCase();
     for (const [name, repoPath] of this.repos.entries()) {
       if (name.toLowerCase() === low || repoPath.toLowerCase().endsWith(low)) {
-        return { name, repoPath };
+        return { name, repoPath, project: "" };
+      }
+    }
+    // Also match Antigravity project names (e.g. `trelis-dialt` -> its primary git folder).
+    for (const proj of this.listProjects()) {
+      if (proj.name.toLowerCase() === low && proj.repos.length) {
+        return { name: proj.name, repoPath: proj.repos[0].path, project: proj.name };
+      }
+      for (const rp of proj.repos) {
+        if (rp.name.toLowerCase() === low) {
+          return { name: rp.name, repoPath: rp.path, project: proj.name };
+        }
       }
     }
     throw new Error(`Unknown repo "${repo}". Registered repos: ${Array.from(this.repos.keys()).join(", ")}`);
+  }
+
+  listFolders({ repo = "", subpath = "", depth = 2 } = {}) {
+    const rawTarget = String(repo || "").trim();
+    const low = rawTarget.toLowerCase();
+    // If asking for a multi-repo Antigravity project root (no subpath), show its repos + top-level dirs.
+    if (rawTarget && !subpath) {
+      const proj = this.listProjects().find((p) => p.name.toLowerCase() === low);
+      if (proj && proj.repos.length > 1) {
+        return {
+          project: proj.name,
+          repos: proj.repos.map((rp) => {
+            try {
+              const info = listRepoFolders(rp.path, { maxDepth: 1, maxEntries: 20 });
+              return { name: rp.name, path: rp.path, entries: info.entries, truncated: info.truncated };
+            } catch {
+              return { name: rp.name, path: rp.path, entries: [], truncated: false };
+            }
+          }),
+        };
+      }
+    }
+    const { name, repoPath } = this._resolveRepo(rawTarget);
+    const info = listRepoFolders(repoPath, { subpath, maxDepth: depth });
+    return { repo: name, path: info.root, subpath: info.subpath, entries: info.entries, truncated: info.truncated };
+  }
+
+  searchThreads({ query = "", project = "", provider = "", limit = 15 } = {}) {
+    const q = String(query || "").trim();
+    const proj = String(project || "").trim();
+    const prov = String(provider || "").trim().toLowerCase();
+    const maxRes = Math.max(1, Math.min(30, Number(limit) || 15));
+
+    const bySession = new Map();
+    for (const th of this._threads.values()) {
+      if (th.session_id) bySession.set(`${th.provider}:${th.session_id}`, th);
+    }
+
+    if (this.discoverExternal) {
+      const diskHits = searchDiskSessions({
+        homeDir: this.homeDir,
+        query: q,
+        project: proj,
+        provider: prov,
+        limit: maxRes,
+        excludeSessionKeys: this._archivedSessionKeys(),
+      });
+      for (const item of diskHits) {
+        this._upsertDiscoveredItem(item, bySession);
+      }
+    }
+
+    const qTokens = q
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim()
+      .split(/\s+/)
+      .filter((t) => t.length >= 2);
+    const projNorm = proj.toLowerCase().replace(/[^a-z0-9]+/g, "");
+
+    const scored = [];
+    for (const th of this._threads.values()) {
+      if (th.archived) continue;
+      if (prov && th.provider !== prov) continue;
+      if (projNorm) {
+        const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+        const thProj = norm(th.project);
+        const hay = thProj
+          ? [thProj, ...(th.workspaces || []).map(norm)]
+          : [th.repo || "", ...(th.workspaces || []), th.workdir || ""].map(norm);
+        if (!hay.some((h) => h && (h === projNorm || h.includes(projNorm)))) {
+          continue;
+        }
+      }
+      let score = 1;
+      if (qTokens.length) {
+        const titleLow = th.title.toLowerCase();
+        const metaLow = `${th.project || ""} ${th.repo || ""} ${(th.workspaces || []).join(" ")}`.toLowerCase();
+        const snippetLow = (th.turns.length ? th.turns[th.turns.length - 1].text : "").toLowerCase();
+        let hits = 0;
+        score = 0;
+        for (const tok of qTokens) {
+          if (titleLow.includes(tok)) {
+            hits += 1;
+            score += 10;
+          } else if (metaLow.includes(tok)) {
+            hits += 1;
+            score += 6;
+          } else if (snippetLow.includes(tok)) {
+            hits += 1;
+            score += 3;
+          }
+        }
+        if (hits === 0) continue;
+        if (hits === qTokens.length) score += 8;
+      }
+      scored.push({ score, th });
+    }
+
+    scored.sort((a, b) => b.score - a.score || b.th.last_updated - a.th.last_updated);
+    return scored.slice(0, maxRes).map(({ th }) => this._toSummary(th));
   }
 
   resolveThread(threadRef) {
     const ref = String(threadRef || "").trim();
     if (this._threads.has(ref)) return this._threads.get(ref);
     const low = ref.toLowerCase();
-    const matches = Array.from(this._threads.values()).filter(
+    const active = Array.from(this._threads.values()).filter((th) => !th.archived);
+    const matches = active.filter(
       (th) => th.thread_id.toLowerCase().startsWith(low) || th.title.toLowerCase().includes(low),
     );
     if (matches.length === 1) return matches[0];
@@ -204,6 +362,25 @@ export class ThreadManager {
         .map((m) => `${m.title} (${m.thread_id})`)
         .join(", ");
       throw new Error(`Ambiguous thread "${threadRef}"; matches: ${names}`);
+    }
+    // Fallback: search disk sessions (finds older threads like Fiverr AOR outside the initial window).
+    if (ref && this.discoverExternal) {
+      const searched = this.searchThreads({ query: ref, limit: 5 });
+      if (searched.length === 1 && this._threads.has(searched[0].thread_id)) {
+        return this._threads.get(searched[0].thread_id);
+      }
+      if (searched.length > 1) {
+        // Prefer exact substring title match if unique.
+        const exact = searched.filter((s) => s.title.toLowerCase().includes(low));
+        if (exact.length === 1 && this._threads.has(exact[0].thread_id)) {
+          return this._threads.get(exact[0].thread_id);
+        }
+        const names = searched
+          .slice(0, 4)
+          .map((m) => `${m.title} (${m.thread_id})`)
+          .join(", ");
+        throw new Error(`Ambiguous thread "${threadRef}"; matches: ${names}`);
+      }
     }
     throw new Error(`Thread not found: "${threadRef}"`);
   }
@@ -227,15 +404,18 @@ export class ThreadManager {
   }
 
   createThread({ title = "", repo = null, provider = null, model = null } = {}) {
-    const { name: repoName, repoPath } = this._resolveRepo(repo);
+    const { name: repoName, repoPath, project } = this._resolveRepo(repo);
     const chosenProvider = normalizeProvider(provider, this.workerOrder[0]);
     const tid = `th-${crypto.randomBytes(4).toString("hex")}`;
     const th = {
       thread_id: tid,
       title: String(title || "").trim() || `${repoName} thread`,
+      project: project || "",
+      workspaces: [path.basename(repoPath)],
       repo: repoName,
       workdir: repoPath,
       provider: chosenProvider,
+      source: "cli",
       model: String(model || "").trim(),
       session_id: "",
       status: "idle",
@@ -271,6 +451,8 @@ export class ThreadManager {
       workerOrder: this.workerOrder,
       sessionId: th.session_id || null,
       sessionProvider: th.session_id ? th.provider : null,
+      sessionSource: th.source || "cli",
+      project: th.project || "",
       title: th.title,
       health: this.health,
       homeDir: this.homeDir,
@@ -280,7 +462,10 @@ export class ThreadManager {
     const result = await runTurnWithFailover(message, opts);
     th.provider = result.provider;
     if (result.model) th.model = result.model;
-    if (result.session_id) th.session_id = result.session_id;
+    if (result.session_id) {
+      th.session_id = result.session_id;
+      if (result.handed_off_from && th.source === "app") th.source = "cli";
+    }
     th.last_updated = Date.now() / 1000;
 
     if (result.ok) {
