@@ -14,7 +14,7 @@ import { DEFAULT_WORKER_ORDER } from "../src/health.mjs";
 import { ThreadManager } from "../src/threads.mjs";
 
 const DEFAULT_RELAY_URL = process.env.BWV_RELAY_URL || "wss://build.trelis.com/ws/runner";
-const PKG_VERSION = "0.1.0";
+const PKG_VERSION = "0.1.1";
 
 function configDir() {
   return path.join(os.homedir(), ".config", "trelis-build");

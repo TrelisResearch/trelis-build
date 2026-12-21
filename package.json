@@ -1,6 +1,6 @@
 {
   "name": "trelis-build",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Local runner for Build with Voice by Trelis (Claude Code, OpenAI Codex, and Google Antigravity)",
   "license": "MIT",
   "type": "module",
@@ -8,7 +8,7 @@
     "node": ">=18"
   },
   "bin": {
-    "trelis-build": "./bin/trelis-build.mjs"
+    "trelis-build": "bin/trelis-build.mjs"
   },
   "files": [
     "bin/",
@@ -29,7 +29,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/TrelisResearch/trelis-build.git"
+    "url": "git+https://github.com/TrelisResearch/trelis-build.git"
   },
   "homepage": "https://build.trelis.com",
   "dependencies": {
