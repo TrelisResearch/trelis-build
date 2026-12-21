@@ -11,10 +11,17 @@ import qrcode from "qrcode-terminal";
 
 import { RunnerDaemon } from "../src/daemon.mjs";
 import { DEFAULT_WORKER_ORDER } from "../src/health.mjs";
+import { discoverRepos } from "../src/repos.mjs";
+import {
+  backgroundServiceStatus,
+  installBackgroundService,
+  logFilePath,
+  uninstallBackgroundService,
+} from "../src/service.mjs";
 import { ThreadManager } from "../src/threads.mjs";
 
 const DEFAULT_RELAY_URL = process.env.BWV_RELAY_URL || "wss://build.trelis.com/ws/runner";
-const PKG_VERSION = "0.1.1";
+const PKG_VERSION = "0.1.2";
 
 function configDir() {
   return path.join(os.homedir(), ".config", "trelis-build");
@@ -36,64 +43,6 @@ function loadOrCreateToken(explicitToken) {
   return fresh;
 }
 
-function expandHome(p) {
-  if (!p) return p;
-  if (p === "~") return os.homedir();
-  if (p.startsWith("~/")) return path.join(os.homedir(), p.slice(2));
-  return p;
-}
-
-function isDir(p) {
-  try {
-    return fs.statSync(p).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-function hasGit(p) {
-  try {
-    fs.statSync(path.join(p, ".git"));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function discoverRepos(explicitRepos, workspaces) {
-  const out = [];
-  const seen = new Set();
-  const add = (dirPath) => {
-    const resolved = path.resolve(expandHome(dirPath));
-    if (!seen.has(resolved)) {
-      seen.add(resolved);
-      out.push(resolved);
-    }
-  };
-  for (const r of explicitRepos) add(r);
-  for (const ws of workspaces) {
-    const root = path.resolve(expandHome(ws));
-    if (!isDir(root)) continue;
-    for (const entry of fs.readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      const child = path.join(root, entry.name);
-      if (entry.isDirectory() && hasGit(child)) add(child);
-    }
-  }
-  if (!out.length) {
-    const cwd = process.cwd();
-    if (hasGit(cwd)) {
-      add(cwd);
-    } else {
-      for (const entry of fs.readdirSync(cwd, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-        const child = path.join(cwd, entry.name);
-        if (entry.isDirectory() && hasGit(child)) add(child);
-      }
-      if (!out.length) add(cwd);
-    }
-  }
-  return out;
-}
-
 function parseArgs(argv) {
   const opts = {
     command: "start",
@@ -110,7 +59,7 @@ function parseArgs(argv) {
   };
   let i = 0;
   if (argv[0] && !argv[0].startsWith("-")) {
-    if (["start", "usage", "threads"].includes(argv[0])) {
+    if (["start", "usage", "threads", "install", "uninstall", "status", "logs"].includes(argv[0])) {
       opts.command = argv[0];
       i = 1;
     }
@@ -135,7 +84,11 @@ function printHelp() {
   console.log(`trelis-build v${PKG_VERSION} - Local runner for Build with Voice (https://build.trelis.com)
 
 Usage:
-  npx trelis-build [options]           Connect this computer and print a pairing code + QR
+  npx trelis-build [options]           Run in foreground and print a pairing code + QR
+  npx trelis-build install [options]   Run in the background automatically on login (macOS/Linux)
+  npx trelis-build status              Check whether the background runner is active
+  npx trelis-build logs                Show recent background runner logs
+  npx trelis-build uninstall           Stop and remove the background runner
   npx trelis-build usage [--json]      Show local Antigravity, Claude, and Codex login status
   npx trelis-build threads [--json]    List discovered and active local threads
 
@@ -154,7 +107,7 @@ Options:
 function printPairingBlock(pairCode, pairUrl, { noQr = false } = {}) {
   console.log("");
   if (!noQr && pairUrl) {
-    qrcode.generate(pairUrl, { small: true }, (ascii) => {
+    qrcode.generate(pairUrl, { small: false }, (ascii) => {
       console.log(ascii);
     });
   }
@@ -172,6 +125,49 @@ async function main() {
   }
   if (opts.version) {
     console.log(PKG_VERSION);
+    return;
+  }
+
+  if (opts.command === "install") {
+    loadOrCreateToken(opts.token);
+    const info = installBackgroundService({
+      cwd: process.cwd(),
+      repos: opts.repos,
+      workspaces: opts.workspaces,
+      machine: opts.machine === os.hostname() ? "" : opts.machine,
+      server: opts.server === DEFAULT_RELAY_URL ? "" : opts.server,
+      order: opts.order === DEFAULT_WORKER_ORDER.join(",") ? "" : opts.order,
+    });
+    console.log(`Installed background runner (${info.platform}).`);
+    console.log(`Service: ${info.serviceFile}`);
+    console.log(`Logs:    ${info.logFile}`);
+    console.log("You can close this terminal now. Run `npx trelis-build status` or `npx trelis-build uninstall` anytime.");
+    return;
+  }
+
+  if (opts.command === "uninstall") {
+    const info = uninstallBackgroundService();
+    console.log(`Stopped and removed background runner (${info.serviceFile}).`);
+    return;
+  }
+
+  if (opts.command === "status") {
+    const st = backgroundServiceStatus();
+    console.log(`Installed: ${st.installed ? "yes" : "no"}`);
+    console.log(`Running:   ${st.running ? "yes" : "no"}`);
+    if (st.serviceFile) console.log(`Service:   ${st.serviceFile}`);
+    console.log(`Logs:      ${st.logFile}`);
+    return;
+  }
+
+  if (opts.command === "logs") {
+    const lf = logFilePath();
+    if (!fs.existsSync(lf)) {
+      console.log(`No log file yet at ${lf}.`);
+      return;
+    }
+    const lines = fs.readFileSync(lf, "utf8").split(/\r?\n/).slice(-60).join("\n");
+    console.log(lines);
     return;
   }
 

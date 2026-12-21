@@ -37,7 +37,9 @@ export class ThreadManager {
     this.repos = new Map();
     for (const r of repos) {
       const resolved = path.resolve(r);
-      this.repos.set(path.basename(resolved), resolved);
+      const base = path.basename(resolved);
+      const key = this.repos.has(base) ? `${path.basename(path.dirname(resolved))}/${base}` : base;
+      this.repos.set(key, resolved);
     }
     this._threads = new Map();
     this._commandRunner = commandRunner;

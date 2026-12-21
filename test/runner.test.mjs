@@ -5,6 +5,8 @@ import path from "node:path";
 import test from "node:test";
 
 import { ProviderHealth, modelSteps, probeAllUsage } from "../src/health.mjs";
+import { discoverRepos } from "../src/repos.mjs";
+import { renderLinuxUnit, renderMacPlist } from "../src/service.mjs";
 import {
   SUBSCRIPTION_STRIPPED_ENV_VARS,
   buildSubscriptionEnv,
@@ -147,4 +149,36 @@ test("probeAllUsage reports safe snapshots without returning secret tokens", () 
   assert.equal(JSON.stringify(snaps).includes("secret-access-token"), false);
   const codex = snaps.find((s) => s.provider === "codex");
   assert.equal(codex.logged_in, true);
+});
+
+test("discoverRepos finds 1-level and 2-level nested git repos while skipping hidden and OS dirs", () => {
+  const root = makeTempDir();
+  fs.mkdirSync(path.join(root, "top-repo", ".git"), { recursive: true });
+  fs.mkdirSync(path.join(root, "work", "dialt", ".git"), { recursive: true });
+  fs.mkdirSync(path.join(root, "Library", "ignored-repo", ".git"), { recursive: true });
+  fs.mkdirSync(path.join(root, ".hidden", "secret-repo", ".git"), { recursive: true });
+
+  const found = discoverRepos([], [], { cwd: root });
+  const names = found.map((p) => path.basename(p));
+  assert.deepEqual(names, ["top-repo", "dialt"]);
+});
+
+test("background service templates render valid launchd plist and systemd unit", () => {
+  const plist = renderMacPlist({
+    cmdArgs: ["/usr/local/bin/npx", "--yes", "trelis-build", "--no-qr"],
+    cwd: "/Users/dev/code",
+    logFile: "/Users/dev/.cache/trelis-build/runner.log",
+    envPath: "/usr/local/bin:/usr/bin",
+  });
+  assert.equal(plist.includes("<string>com.trelis.build</string>"), true);
+  assert.equal(plist.includes("<key>KeepAlive</key>"), true);
+
+  const unit = renderLinuxUnit({
+    cmdArgs: ["/usr/bin/npx", "--yes", "trelis-build", "--no-qr"],
+    cwd: "/home/dev/code",
+    logFile: "/home/dev/.cache/trelis-build/runner.log",
+    envPath: "/usr/bin:/bin",
+  });
+  assert.equal(unit.includes("Restart=always"), true);
+  assert.equal(unit.includes("ExecStart=/usr/bin/npx --yes trelis-build --no-qr"), true);
 });
