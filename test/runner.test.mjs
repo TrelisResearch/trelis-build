@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { RunnerDaemon } from "../src/daemon.mjs";
 import { ProviderHealth, modelSteps, probeAllUsage } from "../src/health.mjs";
 import { discoverRepos, listRepoFolders } from "../src/repos.mjs";
 import { renderLinuxUnit, renderMacPlist } from "../src/service.mjs";
@@ -335,4 +336,19 @@ test("Antigravity projects, archived annotations, dual App/CLI discovery, and di
   const repoFolders = listRepoFolders(repoB);
   assert.equal(repoFolders.entries.some((e) => e.name === "training" && e.type === "dir"), true);
   assert.throws(() => listRepoFolders(repoB, { subpath: "../soc2-evidence" }), /escapes/);
+});
+
+test("RunnerDaemon handles machine.rename RPC and invokes persistence callback", async () => {
+  const saved = [];
+  const daemon = new RunnerDaemon({
+    serverUrl: "wss://example.com/ws/runner",
+    token: "tok",
+    machineName: "box-node-123",
+    manager: {},
+    onRenameMachine: (name) => saved.push(name),
+  });
+  const res = await daemon.handleRpc("machine.rename", { name: "Boat Box" });
+  assert.deepEqual(res, { old_name: "box-node-123", machine: "Boat Box" });
+  assert.equal(daemon.machineName, "Boat Box");
+  assert.deepEqual(saved, ["Boat Box"]);
 });

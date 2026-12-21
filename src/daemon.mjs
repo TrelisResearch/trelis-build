@@ -5,12 +5,13 @@
 import WebSocket from "ws";
 
 export class RunnerDaemon {
-  constructor({ serverUrl, token, machineName, manager, onPairCode = null, onLog = console.log }) {
+  constructor({ serverUrl, token, machineName, manager, onPairCode = null, onRenameMachine = null, onLog = console.log }) {
     this.serverUrl = serverUrl;
     this.token = token;
     this.machineName = machineName;
     this.manager = manager;
     this.onPairCode = onPairCode;
+    this.onRenameMachine = onRenameMachine;
     this.onLog = onLog;
     this._ws = null;
     this._stopped = false;
@@ -76,6 +77,14 @@ export class RunnerDaemon {
       return this.manager.archiveThread(String(params.thread_id || ""));
     }
     if (method === "usage.get") return this.manager.getUsage();
+    if (method === "machine.rename") {
+      const cleaned = String(params.name || "").replace(/[\r\n\t]+/g, " ").trim().slice(0, 48);
+      if (!cleaned) throw new Error("New machine name cannot be empty.");
+      const oldName = this.machineName;
+      this.machineName = cleaned;
+      if (this.onRenameMachine) this.onRenameMachine(cleaned);
+      return { old_name: oldName, machine: cleaned };
+    }
     throw new Error(`Unknown runner RPC method: ${method}`);
   }
 

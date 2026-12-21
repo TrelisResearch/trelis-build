@@ -93,12 +93,33 @@ function loadOrCreateToken(explicitToken) {
   return fresh;
 }
 
+function loadSavedMachineName() {
+  const file = path.join(configDir(), "machine");
+  try {
+    const existing = fs.readFileSync(file, "utf8").trim();
+    if (existing) return existing;
+  } catch {
+    // ignore
+  }
+  return "";
+}
+
+function saveMachineName(name) {
+  const cleaned = String(name || "").replace(/[\r\n\t]+/g, " ").trim().slice(0, 48);
+  if (!cleaned) return "";
+  const dir = configDir();
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "machine"), `${cleaned}\n`, { encoding: "utf8", mode: 0o600 });
+  return cleaned;
+}
+
 function parseArgs(argv) {
   const opts = {
     command: "start",
     server: DEFAULT_RELAY_URL,
     token: process.env.BWV_RUNNER_TOKEN || "",
-    machine: os.hostname(),
+    machine: "",
+    machineExplicit: false,
     repos: [],
     workspaces: [],
     order: DEFAULT_WORKER_ORDER.join(","),
@@ -124,7 +145,10 @@ function parseArgs(argv) {
     else if (a === "--json") opts.asJson = true;
     else if (a === "--server" && argv[i + 1]) opts.server = argv[++i];
     else if (a === "--token" && argv[i + 1]) opts.token = argv[++i];
-    else if (a === "--machine" && argv[i + 1]) opts.machine = argv[++i];
+    else if (a === "--machine" && argv[i + 1]) {
+      opts.machine = argv[++i];
+      opts.machineExplicit = true;
+    }
     else if (a === "--repo" && argv[i + 1]) opts.repos.push(argv[++i]);
     else if (a === "--workspace" && argv[i + 1]) opts.workspaces.push(argv[++i]);
     else if (a === "--order" && argv[i + 1]) opts.order = argv[++i];
@@ -261,6 +285,9 @@ async function startDetachedAndWaitForPair(opts, repos, manager) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
+  if (!opts.machine) {
+    opts.machine = loadSavedMachineName() || os.hostname();
+  }
   if (opts.help) {
     printHelp();
     return;
@@ -291,7 +318,7 @@ async function main() {
       cwd: process.cwd(),
       repos: opts.repos,
       workspaces: opts.workspaces,
-      machine: opts.machine === os.hostname() ? "" : opts.machine,
+      machine: opts.machineExplicit ? opts.machine : "",
       server: opts.server === DEFAULT_RELAY_URL ? "" : opts.server,
       order: opts.order === DEFAULT_WORKER_ORDER.join(",") ? "" : opts.order,
     });
@@ -376,6 +403,7 @@ async function main() {
     token,
     machineName: opts.machine,
     manager,
+    onRenameMachine: (newName) => saveMachineName(newName),
     onPairCode: (code, pairUrl) => {
       try {
         fs.mkdirSync(cacheDir(), { recursive: true });
