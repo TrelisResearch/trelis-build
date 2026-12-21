@@ -75,6 +75,7 @@ export class ThreadManager {
           last_error: String(item.last_error || ""),
           turns: turns.slice(-30),
           discovered: Boolean(item.discovered),
+          has_native_title: item.has_native_title !== undefined ? Boolean(item.has_native_title) : !item.discovered,
           archived: Boolean(item.archived),
         });
       }
@@ -113,6 +114,7 @@ export class ThreadManager {
       last_updated: th.last_updated,
       last_snippet: snippet,
       active_recently: recent,
+      has_native_title: Boolean(th.has_native_title),
     };
   }
 
@@ -133,6 +135,7 @@ export class ThreadManager {
         }
         if (existing.discovered && item.title && item.title !== existing.title) {
           existing.title = item.title;
+          existing.has_native_title = Boolean(item.hasNativeTitle);
         }
         continue;
       }
@@ -153,6 +156,7 @@ export class ThreadManager {
         last_error: "",
         turns: [...item.turns],
         discovered: true,
+        has_native_title: Boolean(item.hasNativeTitle),
         archived: false,
       });
       added += 1;
@@ -239,6 +243,7 @@ export class ThreadManager {
       last_error: "",
       turns: [],
       discovered: false,
+      has_native_title: true,
       archived: false,
     };
     this._threads.set(tid, th);
@@ -359,6 +364,7 @@ export class ThreadManager {
     if (!cleaned) throw new Error("New thread title cannot be empty.");
     th.title = cleaned;
     th.discovered = false;
+    th.has_native_title = true;
     th.last_updated = Date.now() / 1000;
     this._saveThreads();
     return this._toSummary(th);

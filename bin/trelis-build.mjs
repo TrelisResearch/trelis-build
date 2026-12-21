@@ -22,7 +22,7 @@ import {
 import { ThreadManager } from "../src/threads.mjs";
 
 const DEFAULT_RELAY_URL = process.env.BWV_RELAY_URL || "wss://build.trelis.com/ws/runner";
-const PKG_VERSION = "0.1.3";
+const PKG_VERSION = "0.1.4";
 
 function configDir() {
   return path.join(os.homedir(), ".config", "trelis-build");

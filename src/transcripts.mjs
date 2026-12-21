@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { loadAntigravityMeta, loadCodexTitles } from "./titles.mjs";
+import { loadAntigravityMeta, loadCodexMeta } from "./titles.mjs";
 
 export const ACTIVE_WINDOW_SECONDS = 600;
 const SESSION_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -307,7 +307,7 @@ export function discoverRecentSessions({
   }
 
   candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  const codexTitles = loadCodexTitles({ homeDir });
+  const { titles: codexTitles, subagentIds: codexSubagentIds } = loadCodexMeta({ homeDir });
   const agMeta = loadAntigravityMeta({ homeDir });
   const discovered = [];
   const seen = new Set();
@@ -315,6 +315,7 @@ export function discoverRecentSessions({
   for (const cand of candidates) {
     const key = `${cand.provider}:${cand.sessionId}`;
     if (seen.has(key)) continue;
+    if (cand.provider === "codex" && codexSubagentIds.has(cand.sessionId)) continue;
     const agInfo = cand.provider === "antigravity" ? agMeta.get(cand.sessionId) : null;
     if (agInfo && agInfo.isSubagent) continue;
 
@@ -342,6 +343,7 @@ export function discoverRecentSessions({
       provider: cand.provider,
       sessionId: cand.sessionId,
       title,
+      hasNativeTitle: Boolean(nativeTitle),
       repo,
       workdir,
       lastUpdated: cand.mtimeMs / 1000,

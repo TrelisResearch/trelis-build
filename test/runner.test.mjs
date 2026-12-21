@@ -9,6 +9,7 @@ import { discoverRepos } from "../src/repos.mjs";
 import { renderLinuxUnit, renderMacPlist } from "../src/service.mjs";
 import {
   SUBSCRIPTION_STRIPPED_ENV_VARS,
+  buildProviderCommand,
   buildSubscriptionEnv,
   runTurnWithFailover,
 } from "../src/providers.mjs";
@@ -217,5 +218,17 @@ test("discoverRecentSessions prefers native Claude custom-title and Codex sessio
   const claude = found.find((s) => s.provider === "claude");
   const codex = found.find((s) => s.provider === "codex");
   assert.equal(claude.title, "Ship streaming TTS video PR");
+  assert.equal(claude.hasNativeTitle, true);
   assert.equal(codex.title, "Fix billing auto-top-up webhook");
+  assert.equal(codex.hasNativeTitle, true);
+});
+
+test("buildProviderCommand uses agy -p --output-format json --conversation", () => {
+  const [exe, args] = buildProviderCommand("antigravity", "run tests", {
+    executable: "/opt/homebrew/bin/agy",
+    sessionId: "conv-123",
+    model: "gemini-4-neon-high",
+  });
+  assert.equal(exe, "/opt/homebrew/bin/agy");
+  assert.deepEqual(args, ["-p", "--output-format", "json", "--model", "gemini-4-neon-high", "--conversation", "conv-123", "run tests"]);
 });

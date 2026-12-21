@@ -57,11 +57,12 @@ function querySqliteJsonSync(dbPath, sql) {
 }
 
 /**
- * Load Codex session titles from `~/.codex/session_index.jsonl` (and optional `state_5.sqlite`).
- * Returns Map<sessionId, title>.
+ * Load Codex session titles and subagent IDs from `~/.codex/session_index.jsonl` and `state_5.sqlite`.
+ * Returns `{ titles: Map<sessionId, title>, subagentIds: Set<sessionId> }`.
  */
-export function loadCodexTitles({ homeDir = os.homedir() } = {}) {
+export function loadCodexMeta({ homeDir = os.homedir() } = {}) {
   const titles = new Map();
+  const subagentIds = new Set();
   const idxPath = path.join(homeDir, ".codex", "session_index.jsonl");
   try {
     const raw = fs.readFileSync(idxPath, "utf8");
@@ -72,7 +73,12 @@ export function loadCodexTitles({ homeDir = os.homedir() } = {}) {
         const obj = JSON.parse(line);
         const id = typeof obj.id === "string" ? obj.id.trim() : "";
         const name = typeof obj.thread_name === "string" ? obj.thread_name.trim() : "";
-        if (id && name) titles.set(id, name);
+        if (!id || !name) continue;
+        if (name.toLowerCase() === "guardian review") {
+          subagentIds.add(id);
+          continue;
+        }
+        titles.set(id, name);
       } catch {
         // ignore malformed line
       }
@@ -85,15 +91,26 @@ export function loadCodexTitles({ homeDir = os.homedir() } = {}) {
   if (fs.existsSync(dbPath)) {
     const rows = querySqliteJsonSync(
       dbPath,
-      "SELECT id, COALESCE(NULLIF(TRIM(name), ''), NULLIF(TRIM(title), '')) AS t FROM threads WHERE COALESCE(archived, 0) = 0 ORDER BY updated_at DESC LIMIT 200;",
+      "SELECT id, source, NULLIF(TRIM(name), '') AS n FROM threads WHERE COALESCE(archived, 0) = 0 ORDER BY updated_at DESC LIMIT 300;",
     );
     for (const row of rows) {
       const id = typeof row.id === "string" ? row.id.trim() : "";
-      const title = typeof row.t === "string" ? row.t.trim() : "";
-      if (id && title && !titles.has(id)) titles.set(id, title);
+      if (!id) continue;
+      const src = typeof row.source === "string" ? row.source.toLowerCase() : "";
+      if (src.includes("subagent") || src.includes("guardian")) {
+        subagentIds.add(id);
+        titles.delete(id);
+        continue;
+      }
+      const name = typeof row.n === "string" ? row.n.trim() : "";
+      if (name && !titles.has(id)) titles.set(id, name);
     }
   }
-  return titles;
+  return { titles, subagentIds };
+}
+
+export function loadCodexTitles(opts = {}) {
+  return loadCodexMeta(opts).titles;
 }
 
 /**

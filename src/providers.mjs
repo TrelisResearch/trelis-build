@@ -225,7 +225,7 @@ export function buildProviderCommand(
   const chosenModel = String(model || DEFAULT_PROVIDER_MODELS[prov] || "").trim();
   if (prov === "antigravity") {
     if (path.basename(executable) === "agy") {
-      const args = ["chat", "--json"];
+      const args = ["-p", "--output-format", "json"];
       if (chosenModel) args.push("--model", chosenModel);
       if (sessionId) args.push("--conversation", sessionId);
       args.push(prompt);
