@@ -12,35 +12,22 @@ Run in any git repo or parent folder containing git repos:
 npx trelis-build
 ```
 
-It will print a 6-character pairing code and a QR code. Enter the code at [build.trelis.com](https://build.trelis.com) (or scan the QR code on your phone). Your private runner token is saved in `~/.config/trelis-build/token`, so future runs reconnect automatically.
+It starts in the background, connects to `build.trelis.com`, and prints a 6-character pairing code and QR code. You can close your terminal right after pairing. Your private runner token is saved in `~/.config/trelis-build/token`.
 
-## Security and privacy
-
-- **Outbound only:** connects over TLS (`wss://build.trelis.com/ws/runner`) with no open ports or SSH keys.
-- **Subscription billing firewall:** strips `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, and `GOOGLE_API_KEY` before spawning coding CLIs so your local subscription is used instead of pay-as-you-go API keys.
-- **Local transcripts:** reads local Claude, Codex, and Antigravity transcripts on demand without uploading raw logs to a database.
-
-## Run in the background (no open terminal needed)
-
-Once paired, install it as a lightweight background service (macOS LaunchAgent / Linux systemd user service) from your projects folder:
+## Managing the background runner
 
 ```bash
-npx trelis-build install
+npx trelis-build status       # Check whether the background runner is active
+npx trelis-build logs         # Show recent runner logs
+npx trelis-build stop         # Stop the background runner
+npx trelis-build install      # Also auto-start on login (macOS LaunchAgent / Linux systemd)
+npx trelis-build uninstall    # Remove the login auto-start service
 ```
 
-Check status, view logs, or remove it anytime:
+## Options and commands
 
 ```bash
-npx trelis-build status
-npx trelis-build logs
-npx trelis-build uninstall
-```
-
-## Commands and options
-
-```bash
-npx trelis-build                              # Foreground mode: print QR + pairing code
-npx trelis-build install                      # Run automatically in the background on login
+npx trelis-build --foreground                 # Keep running in the foreground
 npx trelis-build --repo /path/to/repo         # Expose specific repo(s) (repeatable)
 npx trelis-build --workspace /path/to/folder  # Auto-discover git repos (up to 2 levels deep)
 npx trelis-build --machine macbook            # Override machine display name

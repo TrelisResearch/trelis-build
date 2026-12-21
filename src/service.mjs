@@ -31,7 +31,7 @@ function xmlEscape(s) {
 }
 
 function buildServiceArgs({ workspaces = [], repos = [], machine = "", server = "", order = "" } = {}) {
-  const args = ["--no-qr"];
+  const args = ["--foreground", "--no-qr"];
   for (const r of repos) args.push("--repo", path.resolve(r));
   for (const w of workspaces) args.push("--workspace", path.resolve(w));
   if (machine) args.push("--machine", machine);

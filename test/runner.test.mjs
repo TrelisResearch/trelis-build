@@ -182,3 +182,40 @@ test("background service templates render valid launchd plist and systemd unit",
   assert.equal(unit.includes("Restart=always"), true);
   assert.equal(unit.includes("ExecStart=/usr/bin/npx --yes trelis-build --no-qr"), true);
 });
+
+test("discoverRecentSessions prefers native Claude custom-title and Codex session_index titles over first message", () => {
+  const home = makeTempDir();
+  // Claude with custom-title event
+  const claudeDir = path.join(home, ".claude", "projects", "-Users-dev-dialt");
+  fs.mkdirSync(claudeDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(claudeDir, "sess-claude-99.jsonl"),
+    [
+      JSON.stringify({ type: "user", cwd: "/Users/dev/dialt", message: { role: "user", content: "Okay, 2 things..." } }),
+      JSON.stringify({ type: "assistant", message: { role: "assistant", content: "Working on it." } }),
+      JSON.stringify({ type: "custom-title", customTitle: "Ship streaming TTS video PR" }),
+    ].join("\n"),
+    "utf8",
+  );
+
+  // Codex with session_index.jsonl title
+  const codexDir = path.join(home, ".codex", "sessions", "2026", "12", "21");
+  fs.mkdirSync(codexDir, { recursive: true });
+  const codexId = "01a29066-d08d-7b02-930c-90c003587ad4";
+  fs.writeFileSync(
+    path.join(codexDir, `rollout-2026-12-21-${codexId}.jsonl`),
+    JSON.stringify({ type: "item.completed", cwd: "/Users/dev/api", item: { type: "user_message", text: "hi" } }),
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(home, ".codex", "session_index.jsonl"),
+    JSON.stringify({ id: codexId, thread_name: "Fix billing auto-top-up webhook" }) + "\n",
+    "utf8",
+  );
+
+  const found = discoverRecentSessions({ homeDir: home });
+  const claude = found.find((s) => s.provider === "claude");
+  const codex = found.find((s) => s.provider === "codex");
+  assert.equal(claude.title, "Ship streaming TTS video PR");
+  assert.equal(codex.title, "Fix billing auto-top-up webhook");
+});

@@ -131,6 +131,9 @@ export class ThreadManager {
           existing.last_updated = item.lastUpdated;
           existing.turns = [...item.turns];
         }
+        if (existing.discovered && item.title && item.title !== existing.title) {
+          existing.title = item.title;
+        }
         continue;
       }
       let tid = `ext-${item.provider.slice(0, 2)}-${item.sessionId.slice(0, 6)}`;
@@ -355,6 +358,7 @@ export class ThreadManager {
     const cleaned = String(newTitle || "").trim();
     if (!cleaned) throw new Error("New thread title cannot be empty.");
     th.title = cleaned;
+    th.discovered = false;
     th.last_updated = Date.now() / 1000;
     this._saveThreads();
     return this._toSummary(th);

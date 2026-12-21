@@ -11,12 +11,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { loadAntigravityMeta, loadCodexTitles } from "./titles.mjs";
+
 export const ACTIVE_WINDOW_SECONDS = 600;
 const SESSION_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const ROLLOUT_UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
 const NOISE_TAG_RE =
   /<(?:system-reminder|local-command-caveat|command-name|command-message|command-args)>[\s\S]*?<\/(?:system-reminder|local-command-caveat|command-name|command-message|command-args)>/gi;
-const LOCAL_STDOUT_RE = /<\/?local-command-stdout>/gi;
+const LOCAL_STDOUT_RE = /<\/?(?:local-command-stdout|USER_REQUEST)>/gi;
 const RATE_LIMIT_LINE_RE = /((?:you've )?hit your (?:weekly|fable|usage) limit[^\n]{0,80})/i;
 
 function safeStat(filePath) {
@@ -129,6 +131,7 @@ export function parseJsonlWithMeta(filePath, { maxTurns = 24, maxCharsPerTurn = 
   const turns = [];
   let cwd = "";
   let firstUser = "";
+  let explicitTitle = "";
 
   for (const rawLine of rawText.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -141,6 +144,18 @@ export function parseJsonlWithMeta(filePath, { maxTurns = 24, maxCharsPerTurn = 
     }
     if (!obj || typeof obj !== "object") continue;
 
+    // Native Claude Code title events (`custom-title`, `ai-title`, `summary`, `agent-name`).
+    const evType = String(obj.type || "").toLowerCase();
+    if (evType === "custom-title" && typeof obj.customTitle === "string" && obj.customTitle.trim()) {
+      explicitTitle = obj.customTitle.trim();
+    } else if (evType === "ai-title" && typeof obj.aiTitle === "string" && obj.aiTitle.trim()) {
+      explicitTitle = obj.aiTitle.trim();
+    } else if (evType === "summary" && typeof obj.summary === "string" && obj.summary.trim() && !explicitTitle) {
+      explicitTitle = obj.summary.trim();
+    } else if (evType === "agent-name" && typeof obj.agentName === "string" && obj.agentName.trim() && !explicitTitle) {
+      explicitTitle = obj.agentName.trim();
+    }
+
     if (!cwd) {
       const payload = obj.payload && typeof obj.payload === "object" ? obj.payload : {};
       const cand = obj.cwd || payload.cwd || obj.workdir;
@@ -151,13 +166,22 @@ export function parseJsonlWithMeta(filePath, { maxTurns = 24, maxCharsPerTurn = 
     let text = "";
     const msg = obj.message && typeof obj.message === "object" ? obj.message : obj;
     const rawRole = String(msg.role || obj.role || obj.type || "").toLowerCase();
+    const rawSource = String(obj.source || "").toLowerCase();
 
-    if (rawRole === "user" || rawRole === "human") {
+    if (rawRole === "user" || rawRole === "human" || rawRole === "user_input") {
       role = "user";
-      text = extractTextFromContent(msg.content || obj.text || obj.prompt);
-    } else if (rawRole === "assistant" || rawRole === "model" || rawRole === "agent") {
+      text = extractTextFromContent(msg.content || obj.content || obj.text || obj.prompt);
+    } else if (
+      rawRole === "assistant" ||
+      rawRole === "model" ||
+      rawRole === "agent" ||
+      rawRole === "planner_response"
+    ) {
       role = "assistant";
-      text = extractTextFromContent(msg.content || obj.text || obj.result);
+      text = extractTextFromContent(msg.content || obj.content || obj.text || obj.result || obj.response);
+    } else if (rawSource === "user_explicit" && obj.content) {
+      role = "user";
+      text = extractTextFromContent(obj.content);
     } else if (obj.type === "item.completed" && obj.item && typeof obj.item === "object") {
       const itype = String(obj.item.type || "").toLowerCase();
       if (itype === "agent_message" || itype === "assistant_message" || itype === "message") {
@@ -184,6 +208,7 @@ export function parseJsonlWithMeta(filePath, { maxTurns = 24, maxCharsPerTurn = 
     turns: maxTurns > 0 ? turns.slice(-maxTurns) : turns,
     cwd,
     firstUser,
+    explicitTitle,
   };
 }
 
@@ -282,26 +307,41 @@ export function discoverRecentSessions({
   }
 
   candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const codexTitles = loadCodexTitles({ homeDir });
+  const agMeta = loadAntigravityMeta({ homeDir });
   const discovered = [];
   const seen = new Set();
 
   for (const cand of candidates) {
     const key = `${cand.provider}:${cand.sessionId}`;
     if (seen.has(key)) continue;
-    const { turns, cwd, firstUser } = parseJsonlWithMeta(cand.full, { maxTurns: 8, maxCharsPerTurn: 600 });
+    const agInfo = cand.provider === "antigravity" ? agMeta.get(cand.sessionId) : null;
+    if (agInfo && agInfo.isSubagent) continue;
+
+    const { turns, cwd, firstUser, explicitTitle } = parseJsonlWithMeta(cand.full, {
+      maxTurns: 8,
+      maxCharsPerTurn: 600,
+    });
     if (!turns.length) continue;
     seen.add(key);
-    const workdir = cwd || homeDir;
+
+    const workdir = cwd || (agInfo && agInfo.workdir) || homeDir;
     const repo = cwd
       ? path.basename(cwd)
-      : cand.provider === "claude"
-        ? path.basename(path.dirname(cand.full))
-        : "";
+      : (agInfo && agInfo.repo) || (cand.provider === "claude" ? path.basename(path.dirname(cand.full)) : "");
     const providerLabel = cand.provider.charAt(0).toUpperCase() + cand.provider.slice(1);
+    const nativeTitle =
+      explicitTitle ||
+      (cand.provider === "codex" ? codexTitles.get(cand.sessionId) : "") ||
+      (agInfo && agInfo.title) ||
+      "";
+    const title = nativeTitle
+      ? compactTitle(nativeTitle, `${providerLabel} session ${cand.sessionId.slice(0, 6)}`)
+      : compactTitle(firstUser, `${providerLabel} session ${cand.sessionId.slice(0, 6)}`);
     discovered.push({
       provider: cand.provider,
       sessionId: cand.sessionId,
-      title: compactTitle(firstUser, `${providerLabel} session ${cand.sessionId.slice(0, 6)}`),
+      title,
       repo,
       workdir,
       lastUpdated: cand.mtimeMs / 1000,
