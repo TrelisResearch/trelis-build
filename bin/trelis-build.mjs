@@ -180,6 +180,7 @@ function printStartupSummary(opts, repos, manager) {
   const usageSnaps = manager.getUsage();
   const threadCount = manager.listThreads().length;
   console.log("\nBuild with Voice: Runner Ready");
+  console.log("Zero data retention. Trelis does not store audio or transcripts.");
   console.log(`Machine:  ${opts.machine}`);
   console.log(`Repos:    ${repos.map((r) => path.basename(r)).join(", ")}`);
   console.log(`Threads:  ${threadCount} discovered/active`);

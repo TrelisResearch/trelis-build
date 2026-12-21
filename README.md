@@ -2,7 +2,7 @@
 
 Local open-source runner for [Build with Voice](https://build.trelis.com) by Trelis.
 
-Connects your local Claude Code, OpenAI Codex, and Google Antigravity CLI sessions to `build.trelis.com` over an outbound WebSocket. No SSH keys, no inbound ports, and your provider logins stay on your machine.
+Connects your local Claude Code, OpenAI Codex, and Google Antigravity CLI sessions to `build.trelis.com` over an outbound WebSocket. No SSH keys, no inbound ports, and your provider logins stay on your machine. Zero data retention. Trelis does not store audio or transcripts.
 
 ## Quick start
 
