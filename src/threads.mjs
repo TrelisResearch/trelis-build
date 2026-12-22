@@ -77,9 +77,9 @@ export class ThreadManager {
           source: String(item.source || "cli"),
           model: String(item.model || ""),
           session_id: String(item.session_id || ""),
-          status: item.status === "running" ? "idle" : String(item.status || "idle"),
+          status: ["running", "error"].includes(String(item.status || "")) ? "idle" : String(item.status || "idle"),
           last_updated: Number(item.last_updated || 0),
-          last_error: String(item.last_error || ""),
+          last_error: item.status === "error" ? "" : String(item.last_error || ""),
           turns: turns.slice(-30),
           discovered: Boolean(item.discovered),
           has_native_title: item.has_native_title !== undefined ? Boolean(item.has_native_title) : !item.discovered,
@@ -147,6 +147,10 @@ export class ThreadManager {
       if (item.lastUpdated > existing.last_updated) {
         existing.last_updated = item.lastUpdated;
         if (item.turns && item.turns.length) existing.turns = [...item.turns];
+        if (existing.status === "error") {
+          existing.status = "idle";
+          existing.last_error = "";
+        }
       }
       if (item.project && !existing.project) existing.project = item.project;
       if (item.workspaces && item.workspaces.length) existing.workspaces = [...item.workspaces];
