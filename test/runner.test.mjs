@@ -18,6 +18,7 @@ import {
   SUBSCRIPTION_STRIPPED_ENV_VARS,
   buildProviderCommand,
   buildSubscriptionEnv,
+  extractReplyText,
   resolveProviderBinary,
   runTurnWithFailover,
 } from "../src/providers.mjs";
@@ -492,4 +493,11 @@ test("injectMessage immediately reports blocked when targeting Antigravity App o
   } finally {
     if (prevAddr !== undefined) process.env.ANTIGRAVITY_LS_ADDRESS = prevAddr;
   }
+});
+
+test("extractReplyText converts agentapi sendMessage ACK JSON into clean confirmation", () => {
+  const ack = JSON.stringify({
+    response: { sendMessage: { recipientId: "e0a2f8a0-058a-4118-a55e-4165e67855ed", content: "Hello" } },
+  });
+  assert.equal(extractReplyText("antigravity", ack), "Sent to Antigravity App.");
 });

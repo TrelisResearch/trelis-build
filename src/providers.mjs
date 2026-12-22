@@ -212,8 +212,17 @@ export function extractReplyText(provider, stdout, { sessionId = "" } = {}) {
     }
   } else if (prov === "antigravity") {
     for (let i = events.length - 1; i >= 0; i -= 1) {
+      const ev = events[i];
       for (const key of ["reply", "result", "text", "message"]) {
-        if (typeof events[i][key] === "string" && events[i][key].trim()) return events[i][key].trim();
+        if (typeof ev[key] === "string" && ev[key].trim()) return ev[key].trim();
+      }
+      if (ev.response && typeof ev.response === "object") {
+        if (ev.response.sendMessage && typeof ev.response.sendMessage === "object") {
+          return "Sent to Antigravity App.";
+        }
+        if (ev.response.newConversation && typeof ev.response.newConversation === "object") {
+          return "Started conversation in Antigravity App.";
+        }
       }
     }
     const cid = parseSessionId(raw) || sessionId;
