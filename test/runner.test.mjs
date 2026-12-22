@@ -497,7 +497,33 @@ test("injectMessage immediately reports blocked when targeting Antigravity App o
 
 test("extractReplyText converts agentapi sendMessage ACK JSON into clean confirmation", () => {
   const ack = JSON.stringify({
-    response: { sendMessage: { recipientId: "e0a2f8a0-058a-4118-a55e-4165e67855ed", content: "Hello" } },
+    response: { sendMessage: { recipientId: "e0a2f8a0-058a-4118-a55e-4165e67855ed", content: "Check status" } },
   });
-  assert.equal(extractReplyText("antigravity", ack), "Sent to Antigravity App.");
+  assert.equal(extractReplyText("antigravity", ack), "Sent: Check status");
+  const emptyAck = JSON.stringify({ response: { sendMessage: { recipientId: "e0a2f8a0" } } });
+  assert.equal(extractReplyText("antigravity", emptyAck), "Sent to Antigravity App.");
+});
+
+test("ThreadManager clears stale persisted error status on reload", () => {
+  const stateDir = makeTempDir("stale-err-state-");
+  const repo = makeTempDir("stale-err-repo-");
+  fs.writeFileSync(
+    path.join(stateDir, "threads.json"),
+    JSON.stringify([
+      {
+        thread_id: "th-1",
+        title: "Old Error Thread",
+        repo: path.basename(repo),
+        workdir: repo,
+        provider: "antigravity",
+        status: "error",
+        last_error: "Previous transient failure",
+        last_updated: 1000,
+        turns: [],
+      },
+    ]),
+  );
+  const mgr = new ThreadManager([repo], { stateDir, discoverExternal: false });
+  const list = mgr.listThreads();
+  assert.equal(list[0].status, "idle");
 });

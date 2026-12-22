@@ -218,6 +218,13 @@ export function extractReplyText(provider, stdout, { sessionId = "" } = {}) {
       }
       if (ev.response && typeof ev.response === "object") {
         if (ev.response.sendMessage && typeof ev.response.sendMessage === "object") {
+          const sentText = String(ev.response.sendMessage.content || "")
+            .replace(/\s+/g, " ")
+            .trim();
+          if (sentText) {
+            const preview = sentText.length > 80 ? `${sentText.slice(0, 77).trimEnd()}...` : sentText;
+            return `Sent: ${preview}`;
+          }
           return "Sent to Antigravity App.";
         }
         if (ev.response.newConversation && typeof ev.response.newConversation === "object") {

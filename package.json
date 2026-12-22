@@ -1,6 +1,6 @@
 {
   "name": "trelis-build",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "description": "Local runner for Build with Voice by Trelis (Claude Code, OpenAI Codex, and Google Antigravity)",
   "license": "MIT",
   "type": "module",
