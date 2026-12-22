@@ -310,6 +310,28 @@ function scoreSearchMatch(item, queryTokens) {
   return score;
 }
 
+export function isEphemeralWorkdir(workdir) {
+  const p = String(workdir || "").replace(/\\/g, "/");
+  if (!p) return false;
+  return (
+    p.includes("/.cache/") ||
+    p.endsWith("/.cache") ||
+    p.startsWith("/tmp/") ||
+    p.startsWith("/private/tmp/") ||
+    p.startsWith("/var/folders/")
+  );
+}
+
+function isEphemeralClaudeFolder(folderName) {
+  const name = String(folderName || "");
+  return (
+    name.includes("--cache-") ||
+    name.startsWith("-tmp-") ||
+    name.startsWith("-private-tmp-") ||
+    name.startsWith("-var-folders-")
+  );
+}
+
 export function discoverRecentSessions({
   homeDir = os.homedir(),
   maxAgeHours = 72,
@@ -324,7 +346,7 @@ export function discoverRecentSessions({
   // Claude Code
   const claudeRoot = path.join(homeDir, ".claude", "projects");
   for (const dirEntry of safeReaddir(claudeRoot)) {
-    if (!dirEntry.isDirectory()) continue;
+    if (!dirEntry.isDirectory() || isEphemeralClaudeFolder(dirEntry.name)) continue;
     const dirPath = path.join(claudeRoot, dirEntry.name);
     for (const f of safeReaddir(dirPath)) {
       if (!f.isFile() || !f.name.endsWith(".jsonl") || f.name.startsWith("agent-")) continue;
@@ -427,11 +449,13 @@ export function discoverRecentSessions({
       maxCharsPerTurn: 600,
     });
     if (!turns.length) continue;
+    const explicitWorkdir = cwd || (agInfo && agInfo.workdir) || "";
+    if (isEphemeralWorkdir(explicitWorkdir)) continue;
+    const workdir = explicitWorkdir || homeDir;
     seen.add(key);
 
     const project = (agInfo && agInfo.project) || "";
     const workspaces = (agInfo && agInfo.workspaces) || [];
-    const workdir = cwd || (agInfo && agInfo.workdir) || homeDir;
     const repo =
       project ||
       (cwd
@@ -534,7 +558,7 @@ export function searchDiskSessions({
     const claudeRoot = path.join(homeDir, ".claude", "projects");
     const claudeFiles = [];
     for (const dirEntry of safeReaddir(claudeRoot)) {
-      if (!dirEntry.isDirectory()) continue;
+      if (!dirEntry.isDirectory() || isEphemeralClaudeFolder(dirEntry.name)) continue;
       const dirPath = path.join(claudeRoot, dirEntry.name);
       for (const f of safeReaddir(dirPath)) {
         if (!f.isFile() || !f.name.endsWith(".jsonl") || f.name.startsWith("agent-")) continue;
@@ -555,7 +579,7 @@ export function searchDiskSessions({
         maxTurns: 4,
         maxCharsPerTurn: 400,
       });
-      if (!turns.length) continue;
+      if (!turns.length || isEphemeralWorkdir(cwd)) continue;
       const repo = cwd ? path.basename(cwd) : item.folder;
       const title = compactTitle(explicitTitle || firstUser, `Claude session ${item.sid.slice(0, 6)}`);
       const candObj = {
@@ -625,7 +649,7 @@ export function searchDiskSessions({
       if (!includeArchived && isArchived) continue;
       const nativeTitle = codexTitles.get(item.sid) || "";
       const { turns, cwd, firstUser } = parseJsonlWithMeta(item.full, { maxTurns: 4, maxCharsPerTurn: 400 });
-      if (!turns.length && !nativeTitle) continue;
+      if ((!turns.length && !nativeTitle) || isEphemeralWorkdir(cwd)) continue;
       const repo = cwd ? path.basename(cwd) : "";
       const title = compactTitle(nativeTitle || firstUser, `Codex session ${item.sid.slice(0, 6)}`);
       const candObj = {

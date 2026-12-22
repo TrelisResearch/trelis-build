@@ -14,6 +14,7 @@ import { listRepoFolders } from "./repos.mjs";
 import { isAntigravityArchived, loadAntigravityProjects } from "./titles.mjs";
 import {
   discoverRecentSessions,
+  isEphemeralWorkdir,
   isRecentlyActive,
   locateTranscript,
   parseJsonlTurns,
@@ -61,6 +62,7 @@ export class ThreadManager {
       if (!Array.isArray(raw)) return;
       for (const item of raw) {
         if (!item || typeof item !== "object" || !item.thread_id) continue;
+        if (item.discovered && isEphemeralWorkdir(item.workdir)) continue;
         const turns = Array.isArray(item.turns)
           ? item.turns
               .filter((t) => t && typeof t === "object" && t.text)

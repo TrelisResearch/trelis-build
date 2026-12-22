@@ -527,3 +527,32 @@ test("ThreadManager clears stale persisted error status on reload", () => {
   const list = mgr.listThreads();
   assert.equal(list[0].status, "idle");
 });
+
+test("discoverRecentSessions skips ephemeral .cache and /tmp workdir sessions", () => {
+  const home = makeTempDir("ephem-home-");
+  const goodSid = "44444444-4444-4444-4444-444444444444";
+  const cacheSid = "55555555-5555-5555-5555-555555555555";
+  const tmpSid = "66666666-6666-6666-6666-666666666666";
+
+  const goodDir = path.join(home, ".claude", "projects", "-home-user-dialt");
+  const cacheDir = path.join(home, ".claude", "projects", "-home-user--cache-factory-os-wt-1");
+  const tmpDir = path.join(home, ".claude", "projects", "-tmp-scratch-run");
+  for (const [dir, sid, cwd] of [
+    [goodDir, goodSid, "/home/user/dialt"],
+    [cacheDir, cacheSid, "/home/user/.cache/factory-os/wt-1"],
+    [tmpDir, tmpSid, "/tmp/scratch-run"],
+  ]) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, `${sid}.jsonl`),
+      JSON.stringify({ role: "user", cwd, content: `Session in ${cwd}` }) + "\n",
+      "utf8",
+    );
+  }
+
+  const found = discoverRecentSessions({ homeDir: home, maxAgeHours: 72, limit: 20 });
+  assert.deepEqual(
+    found.map((f) => f.sessionId),
+    [goodSid],
+  );
+});
