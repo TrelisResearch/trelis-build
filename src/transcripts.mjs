@@ -315,6 +315,7 @@ export function discoverRecentSessions({
   maxAgeHours = 72,
   limit = 40,
   excludeSessionKeys = null,
+  includeArchived = false,
   nowMs = Date.now(),
 } = {}) {
   const cutoffMs = nowMs - Math.max(60, maxAgeHours * 3600) * 1000;
@@ -332,25 +333,38 @@ export function discoverRecentSessions({
       const full = path.join(dirPath, f.name);
       const st = safeStat(full);
       if (st && st.mtimeMs >= cutoffMs) {
-        candidates.push({ mtimeMs: st.mtimeMs, provider: "claude", source: "cli", sessionId: sid, full });
+        candidates.push({ mtimeMs: st.mtimeMs, provider: "claude", source: "cli", sessionId: sid, full, archived: false });
       }
     }
   }
 
-  // Codex
-  const codexFiles = walkFiles(
-    path.join(homeDir, ".codex", "sessions"),
-    (name) => name.startsWith("rollout-") && name.endsWith(".jsonl") && !name.startsWith("agent-"),
-    5,
-  );
-  for (const full of codexFiles) {
-    const st = safeStat(full);
-    if (!st || st.mtimeMs < cutoffMs) continue;
-    const stem = path.basename(full, ".jsonl");
-    const m = ROLLOUT_UUID_RE.exec(stem);
-    const sid = m ? m[1] : stem;
-    if (SESSION_ID_RE.test(sid)) {
-      candidates.push({ mtimeMs: st.mtimeMs, provider: "codex", source: "cli", sessionId: sid, full });
+  // Codex (active sessions; plus archived_sessions when includeArchived is true)
+  const codexDirs = [
+    { dir: path.join(homeDir, ".codex", "sessions"), fromArchivedDir: false },
+    ...(includeArchived ? [{ dir: path.join(homeDir, ".codex", "archived_sessions"), fromArchivedDir: true }] : []),
+  ];
+  for (const { dir, fromArchivedDir } of codexDirs) {
+    const codexFiles = walkFiles(
+      dir,
+      (name) => name.startsWith("rollout-") && name.endsWith(".jsonl") && !name.startsWith("agent-"),
+      5,
+    );
+    for (const full of codexFiles) {
+      const st = safeStat(full);
+      if (!st || st.mtimeMs < cutoffMs) continue;
+      const stem = path.basename(full, ".jsonl");
+      const m = ROLLOUT_UUID_RE.exec(stem);
+      const sid = m ? m[1] : stem;
+      if (SESSION_ID_RE.test(sid)) {
+        candidates.push({
+          mtimeMs: st.mtimeMs,
+          provider: "codex",
+          source: "cli",
+          sessionId: sid,
+          full,
+          archived: fromArchivedDir,
+        });
+      }
     }
   }
 
@@ -370,13 +384,16 @@ export function discoverRecentSessions({
           store,
           sessionId: dirEntry.name,
           full,
+          archived: false,
         });
       }
     }
   }
 
   candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  const { titles: codexTitles, subagentIds: codexSubagentIds } = loadCodexMeta({ homeDir });
+  const { titles: codexTitles, subagentIds: codexSubagentIds, archivedIds: codexArchivedIds } = loadCodexMeta({
+    homeDir,
+  });
   const agAppMeta = loadAntigravityMeta({ homeDir, store: "antigravity", limit: 500 });
   const agCliMeta = loadAntigravityMeta({ homeDir, store: "antigravity-cli", limit: 200 });
   const discovered = [];
@@ -385,15 +402,25 @@ export function discoverRecentSessions({
   for (const cand of candidates) {
     const key = `${cand.provider}:${cand.sessionId}`;
     if (seen.has(key)) continue;
-    if (excludeSessionKeys && excludeSessionKeys.has(key)) continue;
+    const locallyArchived = Boolean(excludeSessionKeys && excludeSessionKeys.has(key));
+    if (!includeArchived && locallyArchived) continue;
     if (cand.provider === "codex" && codexSubagentIds.has(cand.sessionId)) continue;
+
+    let isArchived = Boolean(cand.archived) || locallyArchived;
+    if (cand.provider === "codex" && codexArchivedIds.has(cand.sessionId)) {
+      isArchived = true;
+    }
 
     let agInfo = null;
     if (cand.provider === "antigravity") {
       agInfo = (cand.store === "antigravity-cli" ? agCliMeta : agAppMeta).get(cand.sessionId) || null;
       if (agInfo && agInfo.isSubagent) continue;
-      if (isAntigravityArchived(cand.sessionId, { homeDir, store: cand.store })) continue;
+      if (isAntigravityArchived(cand.sessionId, { homeDir, store: cand.store })) {
+        isArchived = true;
+      }
     }
+
+    if (!includeArchived && isArchived) continue;
 
     const { turns, cwd, firstUser, explicitTitle } = parseJsonlWithMeta(cand.full, {
       maxTurns: 8,
@@ -431,6 +458,7 @@ export function discoverRecentSessions({
       workdir,
       lastUpdated: cand.mtimeMs / 1000,
       turns,
+      archived: isArchived,
     });
     if (discovered.length >= limit) break;
   }
@@ -449,6 +477,7 @@ export function searchDiskSessions({
   provider = "",
   limit = 15,
   excludeSessionKeys = null,
+  includeArchived = false,
 } = {}) {
   const provFilter = String(provider || "").trim().toLowerCase();
   const projectFilter = String(project || "").trim();
@@ -463,8 +492,10 @@ export function searchDiskSessions({
       for (const [sid, info] of meta.entries()) {
         if (info.isSubagent) continue;
         const key = `antigravity:${sid}`;
-        if (seen.has(key) || (excludeSessionKeys && excludeSessionKeys.has(key))) continue;
-        if (isAntigravityArchived(sid, { homeDir, store })) continue;
+        if (seen.has(key)) continue;
+        const locallyArchived = Boolean(excludeSessionKeys && excludeSessionKeys.has(key));
+        const isArchived = locallyArchived || isAntigravityArchived(sid, { homeDir, store });
+        if (!includeArchived && isArchived) continue;
         if (!matchesProjectFilter(info, projectFilter)) continue;
         const score = scoreSearchMatch(info, queryTokens);
         if (score <= 0) continue;
@@ -492,6 +523,7 @@ export function searchDiskSessions({
           lastUpdated: mtimeMs / 1000,
           turns,
           snippet: turns.length ? turns[turns.length - 1].text.slice(0, 180) : info.preview.slice(0, 180),
+          archived: isArchived,
         });
       }
     }
@@ -516,7 +548,9 @@ export function searchDiskSessions({
     claudeFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
     for (const item of claudeFiles.slice(0, 120)) {
       const key = `claude:${item.sid}`;
-      if (seen.has(key) || (excludeSessionKeys && excludeSessionKeys.has(key))) continue;
+      if (seen.has(key)) continue;
+      const locallyArchived = Boolean(excludeSessionKeys && excludeSessionKeys.has(key));
+      if (!includeArchived && locallyArchived) continue;
       const { turns, cwd, firstUser, explicitTitle } = parseJsonlWithMeta(item.full, {
         maxTurns: 4,
         maxCharsPerTurn: 400,
@@ -550,32 +584,45 @@ export function searchDiskSessions({
         lastUpdated: item.mtimeMs / 1000,
         turns,
         snippet: candObj.snippet,
+        archived: locallyArchived,
       });
     }
   }
 
-  // 3. Codex (scan up to 120 newest rollouts).
+  // 3. Codex (scan up to 120 newest rollouts; include archived_sessions when includeArchived is true).
   if (!provFilter || provFilter === "codex") {
-    const { titles: codexTitles, subagentIds: codexSubagentIds } = loadCodexMeta({ homeDir });
-    const codexFiles = walkFiles(
-      path.join(homeDir, ".codex", "sessions"),
-      (name) => name.startsWith("rollout-") && name.endsWith(".jsonl") && !name.startsWith("agent-"),
-      5,
-    )
-      .map((full) => {
+    const { titles: codexTitles, subagentIds: codexSubagentIds, archivedIds: codexArchivedIds } = loadCodexMeta({
+      homeDir,
+    });
+    const codexDirs = [
+      { dir: path.join(homeDir, ".codex", "sessions"), fromArchivedDir: false },
+      ...(includeArchived ? [{ dir: path.join(homeDir, ".codex", "archived_sessions"), fromArchivedDir: true }] : []),
+    ];
+    const codexFiles = [];
+    for (const { dir, fromArchivedDir } of codexDirs) {
+      for (const full of walkFiles(
+        dir,
+        (name) => name.startsWith("rollout-") && name.endsWith(".jsonl") && !name.startsWith("agent-"),
+        5,
+      )) {
         const st = safeStat(full);
         const stem = path.basename(full, ".jsonl");
         const m = ROLLOUT_UUID_RE.exec(stem);
         const sid = m ? m[1] : stem;
-        return st && SESSION_ID_RE.test(sid) ? { mtimeMs: st.mtimeMs, sid, full } : null;
-      })
-      .filter(Boolean)
-      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+        if (st && SESSION_ID_RE.test(sid)) {
+          codexFiles.push({ mtimeMs: st.mtimeMs, sid, full, fromArchivedDir });
+        }
+      }
+    }
+    codexFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
     for (const item of codexFiles.slice(0, 120)) {
       if (codexSubagentIds.has(item.sid)) continue;
       const key = `codex:${item.sid}`;
-      if (seen.has(key) || (excludeSessionKeys && excludeSessionKeys.has(key))) continue;
+      if (seen.has(key)) continue;
+      const locallyArchived = Boolean(excludeSessionKeys && excludeSessionKeys.has(key));
+      const isArchived = item.fromArchivedDir || locallyArchived || codexArchivedIds.has(item.sid);
+      if (!includeArchived && isArchived) continue;
       const nativeTitle = codexTitles.get(item.sid) || "";
       const { turns, cwd, firstUser } = parseJsonlWithMeta(item.full, { maxTurns: 4, maxCharsPerTurn: 400 });
       if (!turns.length && !nativeTitle) continue;
@@ -607,6 +654,7 @@ export function searchDiskSessions({
         lastUpdated: item.mtimeMs / 1000,
         turns,
         snippet: candObj.snippet,
+        archived: isArchived,
       });
     }
   }

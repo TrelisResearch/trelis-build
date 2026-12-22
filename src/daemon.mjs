@@ -41,13 +41,16 @@ export class RunnerDaemon {
         depth: Number(params.depth || 2),
       });
     }
-    if (method === "threads.list") return this.manager.listThreads();
+    if (method === "threads.list") {
+      return this.manager.listThreads({ includeArchived: Boolean(params.include_archived) });
+    }
     if (method === "threads.search") {
       return this.manager.searchThreads({
         query: String(params.query || ""),
         project: String(params.project || ""),
         provider: String(params.provider || ""),
         limit: Number(params.limit || 15),
+        includeArchived: Boolean(params.include_archived),
       });
     }
     if (method === "threads.create") {

@@ -126,6 +126,7 @@ export function isAntigravityArchived(sessionId, { homeDir = os.homedir(), store
 export function loadCodexMeta({ homeDir = os.homedir() } = {}) {
   const titles = new Map();
   const subagentIds = new Set();
+  const archivedIds = new Set();
   const idxPath = path.join(homeDir, ".codex", "session_index.jsonl");
   try {
     const raw = fs.readFileSync(idxPath, "utf8");
@@ -154,7 +155,7 @@ export function loadCodexMeta({ homeDir = os.homedir() } = {}) {
   if (fs.existsSync(dbPath)) {
     const rows = querySqliteJsonSync(
       dbPath,
-      "SELECT id, source, NULLIF(TRIM(name), '') AS n FROM threads WHERE COALESCE(archived, 0) = 0 ORDER BY updated_at DESC LIMIT 400;",
+      "SELECT id, source, COALESCE(archived, 0) AS archived, NULLIF(TRIM(name), '') AS n FROM threads ORDER BY updated_at DESC LIMIT 800;",
     );
     for (const row of rows) {
       const id = typeof row.id === "string" ? row.id.trim() : "";
@@ -165,11 +166,14 @@ export function loadCodexMeta({ homeDir = os.homedir() } = {}) {
         titles.delete(id);
         continue;
       }
+      if (Number(row.archived) !== 0) {
+        archivedIds.add(id);
+      }
       const name = typeof row.n === "string" ? row.n.trim() : "";
       if (name && !titles.has(id)) titles.set(id, name);
     }
   }
-  return { titles, subagentIds };
+  return { titles, subagentIds, archivedIds };
 }
 
 export function loadCodexTitles(opts = {}) {

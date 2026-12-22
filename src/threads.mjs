@@ -11,7 +11,7 @@ import path from "node:path";
 import { DEFAULT_MODEL_FALLBACKS, DEFAULT_WORKER_ORDER, ProviderHealth, probeAllUsage } from "./health.mjs";
 import { normalizeProvider, runTurnWithFailover } from "./providers.mjs";
 import { listRepoFolders } from "./repos.mjs";
-import { loadAntigravityProjects } from "./titles.mjs";
+import { isAntigravityArchived, loadAntigravityProjects } from "./titles.mjs";
 import {
   discoverRecentSessions,
   isRecentlyActive,
@@ -84,6 +84,7 @@ export class ThreadManager {
           discovered: Boolean(item.discovered),
           has_native_title: item.has_native_title !== undefined ? Boolean(item.has_native_title) : !item.discovered,
           archived: Boolean(item.archived),
+          archivedLocally: Boolean(item.archivedLocally),
         });
       }
     } catch {
@@ -125,6 +126,7 @@ export class ThreadManager {
       last_snippet: snippet,
       active_recently: recent,
       has_native_title: Boolean(th.has_native_title),
+      archived: Boolean(th.archived),
     };
   }
 
@@ -154,6 +156,9 @@ export class ThreadManager {
         existing.title = item.title;
         existing.has_native_title = Boolean(item.hasNativeTitle);
       }
+      if (item.archived !== undefined && !existing.archivedLocally) {
+        existing.archived = Boolean(item.archived);
+      }
       return { thread: existing, added: false };
     }
 
@@ -178,20 +183,22 @@ export class ThreadManager {
       turns: Array.isArray(item.turns) ? [...item.turns] : [],
       discovered: true,
       has_native_title: Boolean(item.hasNativeTitle),
-      archived: false,
+      archived: Boolean(item.archived),
+      archivedLocally: false,
     };
     this._threads.set(tid, created);
     bySession.set(key, created);
     return { thread: created, added: true };
   }
 
-  syncLocalSessions({ maxAgeHours = 72, limit = 40 } = {}) {
+  syncLocalSessions({ maxAgeHours = 72, limit = 40, includeArchived = false } = {}) {
     const excludeSessionKeys = this._archivedSessionKeys();
     const discovered = discoverRecentSessions({
       homeDir: this.homeDir,
       maxAgeHours,
       limit,
       excludeSessionKeys,
+      includeArchived,
     });
     const bySession = new Map();
     for (const th of this._threads.values()) {
@@ -201,6 +208,13 @@ export class ThreadManager {
     for (const item of discovered) {
       const res = this._upsertDiscoveredItem(item, bySession);
       if (res.added) added += 1;
+    }
+    // Reflect Antigravity desktop archive changes live on already-cached threads.
+    for (const th of this._threads.values()) {
+      if (th.provider === "antigravity" && th.session_id && !th.archivedLocally) {
+        const store = th.source === "cli" ? "antigravity-cli" : "antigravity";
+        th.archived = isAntigravityArchived(th.session_id, { homeDir: this.homeDir, store });
+      }
     }
     return added;
   }
@@ -271,7 +285,7 @@ export class ThreadManager {
     return { repo: name, path: info.root, subpath: info.subpath, entries: info.entries, truncated: info.truncated };
   }
 
-  searchThreads({ query = "", project = "", provider = "", limit = 15 } = {}) {
+  searchThreads({ query = "", project = "", provider = "", limit = 15, includeArchived = false } = {}) {
     const q = String(query || "").trim();
     const proj = String(project || "").trim();
     const prov = String(provider || "").trim().toLowerCase();
@@ -290,6 +304,7 @@ export class ThreadManager {
         provider: prov,
         limit: maxRes,
         excludeSessionKeys: this._archivedSessionKeys(),
+        includeArchived: Boolean(includeArchived),
       });
       for (const item of diskHits) {
         this._upsertDiscoveredItem(item, bySession);
@@ -306,7 +321,7 @@ export class ThreadManager {
 
     const scored = [];
     for (const th of this._threads.values()) {
-      if (th.archived) continue;
+      if (!includeArchived && th.archived) continue;
       if (prov && th.provider !== prov) continue;
       if (projNorm) {
         const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
@@ -389,10 +404,15 @@ export class ThreadManager {
     return Array.from(this.repos.entries()).map(([name, repoPath]) => ({ name, path: repoPath }));
   }
 
-  listThreads() {
-    if (this.discoverExternal) this.syncLocalSessions();
+  listThreads({ includeArchived = false } = {}) {
+    if (this.discoverExternal) {
+      this.syncLocalSessions({
+        includeArchived: Boolean(includeArchived),
+        ...(includeArchived ? { maxAgeHours: 720, limit: 60 } : {}),
+      });
+    }
     return Array.from(this._threads.values())
-      .filter((t) => !t.archived)
+      .filter((t) => includeArchived || !t.archived)
       .sort((a, b) => b.last_updated - a.last_updated)
       .map((t) => this._toSummary(t));
   }
@@ -563,6 +583,7 @@ export class ThreadManager {
   archiveThread(threadRef) {
     const th = this.resolveThread(threadRef);
     th.archived = true;
+    th.archivedLocally = true;
     th.last_updated = Date.now() / 1000;
     this._saveThreads();
     return { archived: true, thread_id: th.thread_id, title: th.title };
