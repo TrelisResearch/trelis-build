@@ -7,11 +7,18 @@ import test from "node:test";
 import { RunnerDaemon } from "../src/daemon.mjs";
 import { ProviderHealth, modelSteps, probeAllUsage } from "../src/health.mjs";
 import { discoverRepos, listRepoFolders } from "../src/repos.mjs";
-import { renderLinuxUnit, renderMacPlist } from "../src/service.mjs";
+import {
+  antigravitySidecarStatus,
+  installAntigravitySidecar,
+  renderLinuxUnit,
+  renderMacPlist,
+  uninstallAntigravitySidecar,
+} from "../src/service.mjs";
 import {
   SUBSCRIPTION_STRIPPED_ENV_VARS,
   buildProviderCommand,
   buildSubscriptionEnv,
+  resolveProviderBinary,
   runTurnWithFailover,
 } from "../src/providers.mjs";
 import { ThreadManager } from "../src/threads.mjs";
@@ -351,4 +358,77 @@ test("RunnerDaemon handles machine.rename RPC and invokes persistence callback",
   assert.deepEqual(res, { old_name: "box-node-123", machine: "Boat Box" });
   assert.equal(daemon.machineName, "Boat Box");
   assert.deepEqual(saved, ["Boat Box"]);
+});
+
+test("Antigravity App sidecar resolves agentapi, sends --as-user, and manages sidecar config", () => {
+  const home = makeTempDir("ag-sidecar-");
+  const agBin = path.join(home, ".gemini", "antigravity", "bin");
+  fs.mkdirSync(agBin, { recursive: true });
+  const agentApi = path.join(agBin, "agentapi");
+  fs.writeFileSync(agentApi, "#!/bin/sh\n", { mode: 0o755 });
+
+  assert.equal(
+    resolveProviderBinary("antigravity", {
+      homeDir: home,
+      env: { PATH: "/usr/bin", ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:41234" },
+    }),
+    agentApi,
+  );
+  const [exe, args] = buildProviderCommand("antigravity", "Check build", {
+    executable: agentApi,
+    sessionId: "conv-123",
+    model: "gemini-4-neon-high",
+  });
+  assert.equal(exe, agentApi);
+  assert.deepEqual(args, ["send-message", "--as-user", "--model=gemini-4-neon-high", "--", "conv-123", "Check build"]);
+
+  const [lsExe, lsArgs] = buildProviderCommand("antigravity", "Check build", {
+    executable: "/opt/bin/language_server",
+    sessionId: "conv-123",
+    model: "gemini-4-neon-high",
+  });
+  assert.equal(lsExe, "/opt/bin/language_server");
+  assert.deepEqual(lsArgs, [
+    "agentapi",
+    "send-message",
+    "--as-user",
+    "--model=gemini-4-neon-high",
+    "--",
+    "conv-123",
+    "Check build",
+  ]);
+
+  const cfgDir = path.join(home, ".gemini", "config");
+  fs.mkdirSync(cfgDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(cfgDir, "config.json"),
+    JSON.stringify({ sidecars: { "factory-slack-poller": { enabled: true, projectId: "proj-abc", schemaVersion: 1 } } }),
+    "utf8",
+  );
+  const installed = installAntigravitySidecar({ homeDir: home, cwd: home });
+  assert.equal(installed.platform, "antigravity-sidecar");
+  assert.equal(installed.projectId, "proj-abc");
+  assert.equal(antigravitySidecarStatus({ homeDir: home }).enabled, true);
+
+  uninstallAntigravitySidecar({ homeDir: home });
+  assert.equal(antigravitySidecarStatus({ homeDir: home }).enabled, false);
+});
+
+test("Antigravity App thread outside sidecar fails with actionable install guidance", async () => {
+  const prevAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
+  delete process.env.ANTIGRAVITY_LS_ADDRESS;
+  try {
+    const res = await runTurnWithFailover("Hello", {
+      workdir: os.tmpdir(),
+      preferredProvider: "antigravity",
+      sessionId: "app-conv-1",
+      sessionProvider: "antigravity",
+      sessionSource: "app",
+      allowFallback: false,
+    });
+    assert.equal(res.ok, false);
+    assert.match(res.error || "", /sidecar/i);
+  } finally {
+    if (prevAddr !== undefined) process.env.ANTIGRAVITY_LS_ADDRESS = prevAddr;
+  }
 });

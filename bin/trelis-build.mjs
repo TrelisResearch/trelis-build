@@ -22,7 +22,7 @@ import {
 import { ThreadManager } from "../src/threads.mjs";
 
 const DEFAULT_RELAY_URL = process.env.BWV_RELAY_URL || "wss://build.trelis.com/ws/runner";
-const PKG_VERSION = "0.1.4";
+const PKG_VERSION = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
 function configDir() {
   return path.join(os.homedir(), ".config", "trelis-build");
@@ -138,6 +138,7 @@ function parseArgs(argv) {
     repos: [],
     workspaces: [],
     order: DEFAULT_WORKER_ORDER.join(","),
+    projectId: "",
     noQr: false,
     foreground: false,
     asJson: false,
@@ -167,6 +168,7 @@ function parseArgs(argv) {
     else if (a === "--repo" && argv[i + 1]) opts.repos.push(argv[++i]);
     else if (a === "--workspace" && argv[i + 1]) opts.workspaces.push(argv[++i]);
     else if (a === "--order" && argv[i + 1]) opts.order = argv[++i];
+    else if (a === "--project-id" && argv[i + 1]) opts.projectId = argv[++i];
   }
   return opts;
 }
@@ -336,9 +338,11 @@ async function main() {
       machine: opts.machineExplicit ? opts.machine : "",
       server: opts.server === DEFAULT_RELAY_URL ? "" : opts.server,
       order: opts.order === DEFAULT_WORKER_ORDER.join(",") ? "" : opts.order,
+      projectId: opts.projectId,
     });
-    console.log(`Installed login background runner (${info.platform}).`);
+    console.log(`Installed background runner (${info.platform}).`);
     console.log(`Service: ${info.serviceFile}`);
+    if (info.projectId) console.log(`Project: ${info.projectId}`);
     console.log(`Logs:    ${info.logFile}`);
     console.log("You can close this terminal now. Run `npx trelis-build status` or `npx trelis-build uninstall` anytime.");
     return;
