@@ -472,3 +472,24 @@ test("listThreads and searchThreads hide archived chats by default and expose th
   assert.equal(mgr.searchThreads({ query: "Active", includeArchived: false }).length, 0);
   assert.equal(mgr.searchThreads({ query: "Active", includeArchived: true }).length, 1);
 });
+
+test("injectMessage immediately reports blocked when targeting Antigravity App outside sidecar", async () => {
+  const prevAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
+  delete process.env.ANTIGRAVITY_LS_ADDRESS;
+  try {
+    const home = makeTempDir("inj-home-");
+    const repo = makeTempDir("inj-repo-");
+    const sid = "33333333-3333-3333-3333-333333333333";
+    const logDir = path.join(home, ".gemini", "antigravity", "brain", sid, ".system_generated", "logs");
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.writeFileSync(path.join(logDir, "transcript.jsonl"), JSON.stringify({ role: "user", content: "App chat" }) + "\n");
+    const mgr = new ThreadManager([repo], { homeDir: home, stateDir: makeTempDir("inj-state-") });
+    const list = mgr.listThreads();
+    const res = await mgr.injectMessage(list[0].thread_id, "Hello");
+    assert.equal(res.injected, false);
+    assert.equal(res.status, "blocked");
+    assert.match(res.error || "", /sidecar/i);
+  } finally {
+    if (prevAddr !== undefined) process.env.ANTIGRAVITY_LS_ADDRESS = prevAddr;
+  }
+});
