@@ -432,3 +432,43 @@ test("Antigravity App thread outside sidecar fails with actionable install guida
     if (prevAddr !== undefined) process.env.ANTIGRAVITY_LS_ADDRESS = prevAddr;
   }
 });
+
+test("listThreads and searchThreads hide archived chats by default and expose them with includeArchived", () => {
+  const home = makeTempDir("arch-home-");
+  const repo = makeTempDir("arch-repo-");
+  const activeId = "11111111-1111-1111-1111-111111111111";
+  const archId = "22222222-2222-2222-2222-222222222222";
+  for (const [sid, title, archived] of [
+    [activeId, "Active Voice Chat", false],
+    [archId, "Archived Legacy Chat", true],
+  ]) {
+    const logDir = path.join(home, ".gemini", "antigravity", "brain", sid, ".system_generated", "logs");
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(logDir, "transcript.jsonl"),
+      JSON.stringify({ role: "user", content: title }) + "\n",
+      "utf8",
+    );
+    if (archived) {
+      const annDir = path.join(home, ".gemini", "antigravity", "annotations");
+      fs.mkdirSync(annDir, { recursive: true });
+      fs.writeFileSync(path.join(annDir, `${sid}.pbtxt`), "archived: true\n", "utf8");
+    }
+  }
+
+  const mgr = new ThreadManager([repo], { homeDir: home, stateDir: makeTempDir("arch-state-") });
+  const defaultList = mgr.listThreads();
+  assert.equal(defaultList.length, 1);
+  assert.equal(defaultList[0].session_id, activeId);
+  assert.equal(defaultList[0].archived, false);
+
+  const withArch = mgr.listThreads({ includeArchived: true });
+  assert.equal(withArch.length, 2);
+  assert.equal(withArch.find((t) => t.session_id === archId)?.archived, true);
+
+  // Locally archiving the active thread hides it from default list/search, but includeArchived still returns it.
+  mgr.archiveThread(defaultList[0].thread_id);
+  assert.equal(mgr.listThreads().length, 0);
+  assert.equal(mgr.searchThreads({ query: "Active", includeArchived: false }).length, 0);
+  assert.equal(mgr.searchThreads({ query: "Active", includeArchived: true }).length, 1);
+});
