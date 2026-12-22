@@ -440,7 +440,7 @@ export class ThreadManager {
       repo: repoName,
       workdir: repoPath,
       provider: chosenProvider,
-      source: "cli",
+      source: chosenProvider === "antigravity" && process.env.ANTIGRAVITY_LS_ADDRESS ? "app" : "cli",
       model: String(model || "").trim(),
       session_id: "",
       status: "idle",
@@ -529,6 +529,23 @@ export class ThreadManager {
 
   async injectMessage(threadRef, message, { provider = null, model = null, allowFallback = true } = {}) {
     const th = this.resolveThread(threadRef);
+    const targetProvider = provider ? normalizeProvider(provider) : th.provider;
+    if (
+      targetProvider === "antigravity" &&
+      th.source === "app" &&
+      !process.env.ANTIGRAVITY_LS_ADDRESS &&
+      !this._commandRunner
+    ) {
+      return {
+        injected: false,
+        thread_id: th.thread_id,
+        title: th.title,
+        provider: targetProvider,
+        status: "blocked",
+        error:
+          "Cannot inject into an Antigravity App conversation while trelis-build runs outside Antigravity. Run `npx trelis-build install` on that computer to register trelis-build as an Antigravity sidecar, then retry.",
+      };
+    }
     void this.sendTurn(th.thread_id, message, {
       provider,
       model,
@@ -539,7 +556,7 @@ export class ThreadManager {
       injected: true,
       thread_id: th.thread_id,
       title: th.title,
-      provider: provider ? normalizeProvider(provider) : th.provider,
+      provider: targetProvider,
       status: "running",
     };
   }
