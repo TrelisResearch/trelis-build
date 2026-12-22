@@ -9,9 +9,145 @@ import path from "node:path";
 
 const MAC_LABEL = "com.trelis.build";
 const LINUX_UNIT = "trelis-build.service";
+const AG_SIDECAR_ID = "trelis-build";
 
 export function logFilePath(homeDir = os.homedir()) {
   return path.join(homeDir, ".cache", "trelis-build", "runner.log");
+}
+
+function agConfigPath(homeDir = os.homedir()) {
+  return path.join(homeDir, ".gemini", "config", "config.json");
+}
+
+function agSidecarJsonPath(homeDir = os.homedir()) {
+  return path.join(homeDir, ".gemini", "config", "sidecars", AG_SIDECAR_ID, "sidecar.json");
+}
+
+export function findAntigravityProjectId(homeDir = os.homedir()) {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(agConfigPath(homeDir), "utf8"));
+    const sidecars = cfg?.sidecars || {};
+    for (const entry of Object.values(sidecars)) {
+      if (entry && entry.enabled && typeof entry.projectId === "string" && entry.projectId.trim()) {
+        return entry.projectId.trim();
+      }
+    }
+  } catch {
+    // fall through
+  }
+  const projDir = path.join(homeDir, ".gemini", "config", "projects");
+  try {
+    const files = fs.readdirSync(projDir).filter((f) => f.endsWith(".json")).sort();
+    if (files.length) return files[0].replace(/\.json$/i, "");
+  } catch {
+    // ignore
+  }
+  return "";
+}
+
+export function renderAntigravitySidecar({ cmdArgs, cwd, logFile, envPath }) {
+  const quoted = cmdArgs.map((a) => JSON.stringify(a)).join(" ");
+  const cmd = `export PATH=${JSON.stringify(envPath)}:"$PATH"; cd ${JSON.stringify(cwd)} && exec ${quoted} >> ${JSON.stringify(logFile)} 2>&1`;
+  return JSON.stringify(
+    {
+      display_name: "Trelis Build with Voice",
+      description: "Local voice runner for Build with Voice with live Antigravity App conversation support.",
+      command: "bash",
+      args: ["-c", cmd],
+      restart_policy: "always",
+    },
+    null,
+    2,
+  );
+}
+
+export function antigravitySidecarStatus({ homeDir = os.homedir() } = {}) {
+  const sidecarFile = agSidecarJsonPath(homeDir);
+  const installed = fs.existsSync(sidecarFile);
+  let enabled = false;
+  let projectId = "";
+  try {
+    const cfg = JSON.parse(fs.readFileSync(agConfigPath(homeDir), "utf8"));
+    const entry = cfg?.sidecars?.[AG_SIDECAR_ID];
+    enabled = Boolean(entry?.enabled);
+    projectId = String(entry?.projectId || "");
+  } catch {
+    // ignore
+  }
+  return { installed, enabled, projectId, sidecarFile };
+}
+
+export function installAntigravitySidecar({
+  cwd = process.cwd(),
+  repos = [],
+  workspaces = [],
+  machine = "",
+  server = "",
+  order = "",
+  projectId = "",
+  homeDir = os.homedir(),
+} = {}) {
+  const cfgFile = agConfigPath(homeDir);
+  if (!fs.existsSync(cfgFile)) {
+    throw new Error(`Antigravity config not found at ${cfgFile}`);
+  }
+  const pid = projectId.trim() || findAntigravityProjectId(homeDir);
+  if (!pid) {
+    throw new Error("Could not find an Antigravity project ID. Pass --project-id <uuid>.");
+  }
+  const logFile = logFilePath(homeDir);
+  fs.mkdirSync(path.dirname(logFile), { recursive: true });
+  const effectiveWorkspaces = repos.length || workspaces.length ? workspaces : [cwd];
+  const serviceArgs = buildServiceArgs({ workspaces: effectiveWorkspaces, repos, machine, server, order });
+  const cmdArgs = resolveRunnerInvocation(serviceArgs);
+  const envPath = buildServicePath(homeDir);
+
+  const sidecarFile = agSidecarJsonPath(homeDir);
+  fs.mkdirSync(path.dirname(sidecarFile), { recursive: true });
+  fs.writeFileSync(sidecarFile, `${renderAntigravitySidecar({ cmdArgs, cwd, logFile, envPath })}\n`, "utf8");
+
+  const cfg = JSON.parse(fs.readFileSync(cfgFile, "utf8"));
+  cfg.sidecars = cfg.sidecars && typeof cfg.sidecars === "object" ? cfg.sidecars : {};
+  cfg.sidecars[AG_SIDECAR_ID] = {
+    enabled: true,
+    projectId: pid,
+    schemaVersion: 1,
+  };
+  const tmp = `${cfgFile}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
+  fs.renameSync(tmp, cfgFile);
+
+  // Stop any duplicate OS-level systemd/launchd unit so only the Antigravity sidecar runs.
+  try {
+    uninstallOsServiceOnly({ homeDir });
+  } catch {
+    // ignore
+  }
+  return { platform: "antigravity-sidecar", serviceFile: sidecarFile, projectId: pid, logFile };
+}
+
+export function uninstallAntigravitySidecar({ homeDir = os.homedir() } = {}) {
+  const sidecarFile = agSidecarJsonPath(homeDir);
+  try {
+    fs.unlinkSync(sidecarFile);
+  } catch {
+    // ignore
+  }
+  const cfgFile = agConfigPath(homeDir);
+  try {
+    if (fs.existsSync(cfgFile)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgFile, "utf8"));
+      if (cfg?.sidecars && AG_SIDECAR_ID in cfg.sidecars) {
+        delete cfg.sidecars[AG_SIDECAR_ID];
+        const tmp = `${cfgFile}.tmp`;
+        fs.writeFileSync(tmp, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
+        fs.renameSync(tmp, cfgFile);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return { sidecarFile };
 }
 
 function macPlistPath(homeDir = os.homedir()) {
@@ -127,8 +263,13 @@ export function installBackgroundService({
   machine = "",
   server = "",
   order = "",
+  projectId = "",
+  preferSidecar = true,
   homeDir = os.homedir(),
 } = {}) {
+  if (preferSidecar && fs.existsSync(agConfigPath(homeDir)) && (projectId || findAntigravityProjectId(homeDir))) {
+    return installAntigravitySidecar({ cwd, repos, workspaces, machine, server, order, projectId, homeDir });
+  }
   const logFile = logFilePath(homeDir);
   fs.mkdirSync(path.dirname(logFile), { recursive: true });
   const effectiveWorkspaces = repos.length || workspaces.length ? workspaces : [cwd];
@@ -161,7 +302,7 @@ export function installBackgroundService({
   throw new Error(`Background service install is supported on macOS and Linux (got ${process.platform}).`);
 }
 
-export function uninstallBackgroundService({ homeDir = os.homedir() } = {}) {
+function uninstallOsServiceOnly({ homeDir = os.homedir() } = {}) {
   if (process.platform === "darwin") {
     const plist = macPlistPath(homeDir);
     const uid = typeof process.getuid === "function" ? process.getuid() : 501;
@@ -187,11 +328,27 @@ export function uninstallBackgroundService({ homeDir = os.homedir() } = {}) {
     return { platform: "linux", serviceFile: unit };
   }
 
-  throw new Error(`Unsupported platform: ${process.platform}`);
+  return { platform: process.platform, serviceFile: "" };
+}
+
+export function uninstallBackgroundService({ homeDir = os.homedir() } = {}) {
+  uninstallAntigravitySidecar({ homeDir });
+  return uninstallOsServiceOnly({ homeDir });
 }
 
 export function backgroundServiceStatus({ homeDir = os.homedir() } = {}) {
   const logFile = logFilePath(homeDir);
+  const sidecar = antigravitySidecarStatus({ homeDir });
+  if (sidecar.installed && sidecar.enabled) {
+    return {
+      platform: "antigravity-sidecar",
+      installed: true,
+      running: true,
+      serviceFile: sidecar.sidecarFile,
+      projectId: sidecar.projectId,
+      logFile,
+    };
+  }
   if (process.platform === "darwin") {
     const plist = macPlistPath(homeDir);
     const installed = fs.existsSync(plist);

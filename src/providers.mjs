@@ -80,17 +80,24 @@ export function buildFailoverChain(
   return chain.length ? chain : [...DEFAULT_WORKER_ORDER];
 }
 
+export function isAntigravitySidecarAvailable(env = process.env) {
+  return Boolean(String(env?.ANTIGRAVITY_LS_ADDRESS || "").trim());
+}
+
 export function resolveProviderBinary(provider, { homeDir = os.homedir(), env = process.env } = {}) {
   const prov = normalizeProvider(provider);
   if (prov === "antigravity") {
+    const explicit = String(env.BWV_ANTIGRAVITY_BIN || "").trim();
+    if (explicit) return explicit;
     const defaultAg = path.join(homeDir, ".gemini", "antigravity", "bin", "agentapi");
-    return (
-      String(env.BWV_ANTIGRAVITY_BIN || "").trim() ||
+    const agentApi =
       whichBinary("agentapi", env.PATH) ||
       (isFile(defaultAg) ? defaultAg : "") ||
-      findAgyBinary(homeDir) ||
-      "agy"
-    );
+      String(env.ANTIGRAVITY_AGENTAPI_EXE || "").trim();
+    if (isAntigravitySidecarAvailable(env) && agentApi) {
+      return agentApi;
+    }
+    return findAgyBinary(homeDir) || agentApi || "agy";
   }
   if (prov === "codex") {
     return (
@@ -224,7 +231,8 @@ export function buildProviderCommand(
   const prov = normalizeProvider(provider);
   const chosenModel = String(model || DEFAULT_PROVIDER_MODELS[prov] || "").trim();
   if (prov === "antigravity") {
-    if (path.basename(executable) === "agy") {
+    const base = path.basename(executable);
+    if (base === "agy") {
       const args = ["-p", "--output-format", "json"];
       if (chosenModel) args.push("--model", chosenModel);
       if (sessionId) args.push("--conversation", sessionId);
@@ -232,10 +240,11 @@ export function buildProviderCommand(
       args.push(prompt);
       return [executable, args];
     }
+    const prefix = base === "language_server" ? ["agentapi"] : [];
     if (sessionId) {
-      return [executable, ["send-message", "--as-user", `--model=${chosenModel}`, "--", sessionId, prompt]];
+      return [executable, [...prefix, "send-message", "--as-user", `--model=${chosenModel}`, "--", sessionId, prompt]];
     }
-    const args = ["new-conversation", `--model=${chosenModel}`];
+    const args = [...prefix, "new-conversation", `--model=${chosenModel}`];
     if (title) args.push(`--title=${title}`);
     args.push("--", prompt);
     return [executable, args];
@@ -346,14 +355,27 @@ export async function runTurnWithFailover(
   for (let idx = 0; idx < runSteps.length; idx += 1) {
     const { provider, model, healthKey } = runSteps[idx];
     const exe = resolveProviderBinary(provider, { homeDir });
-    // `agy` CLI stores sessions in `~/.gemini/antigravity-cli`, separate from the Antigravity App store.
-    // Hand off App transcripts cleanly into a new CLI turn under the same project instead of failing resume.
-    const appToAgyHandoff =
+    if (
       provider === "antigravity" &&
-      originProvider === "antigravity" &&
       sessionSource === "app" &&
-      path.basename(exe) === "agy";
-    const sameSession = Boolean(sessionId && provider === originProvider && !appToAgyHandoff);
+      !isAntigravitySidecarAvailable()
+    ) {
+      return {
+        provider,
+        model,
+        session_id: sessionId || "",
+        reply_text: "",
+        workdir,
+        exit_code: 127,
+        error:
+          "Cannot inject into an Antigravity App conversation while trelis-build runs outside the Antigravity App. Run 'npx trelis-build install' to install it as an Antigravity sidecar.",
+        attempts: [...attempted, `${provider}/${model}`],
+        handed_off_from: "",
+        duration_s: (Date.now() - startedMs) / 1000,
+        ok: false,
+      };
+    }
+    const sameSession = Boolean(sessionId && provider === originProvider);
     const activeSid = sameSession ? sessionId : null;
     let effectivePrompt = prompt;
     let handedOffFrom = "";
