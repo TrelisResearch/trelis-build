@@ -27,6 +27,8 @@ export class RunnerDaemon {
     this._stopped = false;
     this._reconnectTimer = null;
     this._pingTimer = null;
+    this._revTimer = null;
+    this._connectedRevision = "";
   }
 
   async handleRpc(method, params = {}) {
@@ -110,6 +112,7 @@ export class RunnerDaemon {
     this._stopped = true;
     if (this._reconnectTimer) clearTimeout(this._reconnectTimer);
     if (this._pingTimer) clearInterval(this._pingTimer);
+    if (this._revTimer) clearInterval(this._revTimer);
     if (this._ws) {
       try {
         this._ws.close();
@@ -154,6 +157,11 @@ export class RunnerDaemon {
           clearInterval(this._pingTimer);
           this._pingTimer = null;
         }
+        if (this._revTimer) {
+          clearInterval(this._revTimer);
+          this._revTimer = null;
+        }
+        this._connectedRevision = "";
         if (this._ws === ws) this._ws = null;
         fn(arg);
       };
@@ -180,6 +188,24 @@ export class RunnerDaemon {
         this._pingTimer = setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) ws.ping();
         }, 20000);
+        const statusUrl = this._statusHttpUrl();
+        if (statusUrl) {
+          this._revTimer = setInterval(async () => {
+            if (!this._connectedRevision || ws.readyState !== WebSocket.OPEN) return;
+            try {
+              const res = await fetch(statusUrl, { signal: AbortSignal.timeout(5000) });
+              if (!res.ok) return;
+              const data = await res.json();
+              const liveRev = typeof data?.revision === "string" ? data.revision.trim() : "";
+              if (liveRev && liveRev !== this._connectedRevision) {
+                this.onLog(`Relay updated (${this._connectedRevision} -> ${liveRev}); reconnecting...`);
+                ws.close(4000, "relay revision changed");
+              }
+            } catch {
+              // ignore transient probe errors
+            }
+          }, 30000);
+        }
       });
 
       ws.on("message", (raw) => {
@@ -190,6 +216,9 @@ export class RunnerDaemon {
           return;
         }
         if (!msg || typeof msg !== "object") return;
+        if (msg.type === "relay.ack" && typeof msg.revision === "string" && msg.revision.trim()) {
+          this._connectedRevision = msg.revision.trim();
+        }
         if ((msg.type === "relay.ack" || msg.type === "runner.pair_code") && msg.pair_code) {
           if (this.onPairCode) this.onPairCode(msg.pair_code, msg.pair_url || "");
           return;
@@ -211,6 +240,18 @@ export class RunnerDaemon {
         done(reject, err);
       });
     });
+  }
+
+  _statusHttpUrl() {
+    try {
+      const u = new URL(this.serverUrl);
+      u.protocol = u.protocol === "wss:" ? "https:" : "http:";
+      u.pathname = "/api/status";
+      u.search = "";
+      return u.toString();
+    } catch {
+      return "";
+    }
   }
 
   async _dispatchAndReply(ws, reqId, method, params) {
