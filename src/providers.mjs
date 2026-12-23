@@ -279,6 +279,219 @@ export function buildProviderCommand(
   return [executable, args];
 }
 
+export function runCodexAppServerTurn(
+  exe,
+  prompt,
+  {
+    cwd,
+    env,
+    timeoutMs = 600_000,
+    sessionId = null,
+    title = "",
+    model = null,
+    spawnFn = spawn,
+  } = {},
+) {
+  return new Promise((resolve) => {
+    let stderr = "";
+    let settled = false;
+    let buf = "";
+    let nextId = 1;
+    let activeSid = sessionId || "";
+    let activeTurnId = "";
+    let answer = "";
+    let stage = "init";
+    let pendingId = 0;
+    let child = null;
+
+    const finish = (exitCode, stdout = "", errMsg = "", { fallbackToExec = false } = {}) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      const finalize = () =>
+        resolve({
+          exitCode,
+          stdout,
+          stderr: errMsg ? `${stderr}\n${errMsg}`.trim() : stderr.trim(),
+          fallbackToExec,
+        });
+      if (!child || child.exitCode !== null || child.signalCode !== null) {
+        finalize();
+        return;
+      }
+      let done = false;
+      const doneOnce = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(killTimer);
+        finalize();
+      };
+      const killTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+        doneOnce();
+      }, 2000);
+      child.once("close", doneOnce);
+      try {
+        child.stdin?.end();
+      } catch {
+        // ignore
+      }
+      if (exitCode !== 0) {
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    try {
+      child = spawnFn(exe, ["app-server", "--stdio"], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    } catch (err) {
+      return finish(127, "", err instanceof Error ? err.message : String(err), { fallbackToExec: true });
+    }
+
+    const send = (msg) => {
+      try {
+        child.stdin.write(`${JSON.stringify(msg)}\n`);
+      } catch {
+        // handled by close/error
+      }
+    };
+
+    const sendRpc = (method, params) => {
+      const id = nextId++;
+      pendingId = id;
+      send({ id, method, params });
+      return id;
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+      finish(124, "", `Timed out after ${Math.round(timeoutMs / 1000)}s`);
+    }, timeoutMs);
+
+    const handleMessage = (msg) => {
+      if (!msg || typeof msg !== "object") return;
+      // Headless turn must never block waiting on an interactive UI approval modal.
+      if ("id" in msg && typeof msg.method === "string") {
+        send({ id: msg.id, error: { code: -32601, message: "Interactive request unavailable" } });
+        return;
+      }
+
+      if ("id" in msg && msg.id === pendingId) {
+        if (msg.error) {
+          const errText = String(msg.error.message || JSON.stringify(msg.error));
+          const isWriterConflict = /active writer/i.test(errText);
+          const canFallback = !isWriterConflict && (stage === "init" || (stage === "thread" && Boolean(sessionId)));
+          return finish(1, "", errText, { fallbackToExec: canFallback });
+        }
+        const res = msg.result || {};
+        if (stage === "init") {
+          send({ method: "initialized" });
+          const options = {
+            cwd: String(cwd),
+            sandbox: "workspace-write",
+            approvalPolicy: "on-request",
+            approvalsReviewer: "auto_review",
+          };
+          if (model) options.model = String(model).trim();
+          stage = "thread";
+          if (sessionId) {
+            sendRpc("thread/resume", { threadId: sessionId, excludeTurns: true, ...options });
+          } else {
+            sendRpc("thread/start", { ephemeral: false, ...options });
+          }
+          return;
+        }
+        if (stage === "thread") {
+          activeSid = String(res?.thread?.id || activeSid || "");
+          if (!activeSid) {
+            return finish(1, "", "Codex app-server returned no thread id", { fallbackToExec: true });
+          }
+          stage = "turn_start";
+          sendRpc("turn/start", { threadId: activeSid, input: [{ type: "text", text: prompt }] });
+          return;
+        }
+        if (stage === "turn_start") {
+          activeTurnId = String(res?.turn?.id || "");
+          stage = "streaming";
+          pendingId = 0;
+          if (!sessionId && title && title.trim()) {
+            send({ id: nextId++, method: "thread/name/set", params: { threadId: activeSid, name: title.trim() } });
+          }
+          return;
+        }
+      }
+
+      if (stage !== "turn_start" && stage !== "streaming") return;
+      const method = msg.method;
+      const params = msg.params && typeof msg.params === "object" ? msg.params : {};
+      if (activeSid && params.threadId && params.threadId !== activeSid) return;
+
+      if (method === "item/completed") {
+        if (!activeTurnId || !params.turnId || params.turnId === activeTurnId) {
+          const item = params.item;
+          if (item && item.type === "agentMessage" && item.phase !== "commentary" && typeof item.text === "string") {
+            answer = item.text;
+          }
+        }
+      } else if (method === "turn/completed") {
+        const turn = params.turn || {};
+        if (activeTurnId && turn.id && turn.id !== activeTurnId) return;
+        if (turn.status && turn.status !== "completed") {
+          const errMsg = String(turn?.error?.message || "Codex turn interrupted");
+          return finish(1, "", errMsg);
+        }
+        const payload = JSON.stringify({ type: "result", session_id: activeSid, result: answer });
+        return finish(0, payload, "");
+      }
+    };
+
+    child.stdout.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      let idx = buf.indexOf("\n");
+      while (idx !== -1) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (line) {
+          try {
+            handleMessage(JSON.parse(line));
+          } catch {
+            // ignore non-JSON log lines
+          }
+        }
+        idx = buf.indexOf("\n");
+      }
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("error", (err) => {
+      finish(127, "", err instanceof Error ? err.message : String(err), { fallbackToExec: stage === "init" });
+    });
+    child.on("close", (code) => {
+      const canFallback = stage === "init" || (stage === "thread" && Boolean(sessionId));
+      finish(
+        typeof code === "number" && code !== 0 ? code : 1,
+        "",
+        stderr || "Codex app-server stopped before completing the turn",
+        { fallbackToExec: canFallback },
+      );
+    });
+
+    sendRpc("initialize", { clientInfo: { name: "trelis-build", version: "0.1.17" } });
+  });
+}
+
 function defaultSpawnRunner(exe, args, { cwd, env, timeoutMs }) {
   return new Promise((resolve) => {
     let stdout = "";
@@ -340,6 +553,7 @@ export async function runTurnWithFailover(
     health = null,
     homeDir = os.homedir(),
     runner = defaultSpawnRunner,
+    codexAppServerRunner = runCodexAppServerTurn,
     onSwitch = null,
   } = {},
 ) {
@@ -416,7 +630,22 @@ export async function runTurnWithFailover(
     }
 
     attempted.push(`${provider}/${model}`);
-    const proc = await runner(cmdExe, cmdArgs, { cwd: workdir, env, timeoutMs });
+    let proc;
+    if (provider === "codex" && runner === defaultSpawnRunner && codexAppServerRunner) {
+      proc = await codexAppServerRunner(exe, effectivePrompt, {
+        cwd: workdir,
+        env,
+        timeoutMs,
+        sessionId: activeSid,
+        title,
+        model,
+      });
+      if (proc?.fallbackToExec) {
+        proc = await runner(cmdExe, cmdArgs, { cwd: workdir, env, timeoutMs });
+      }
+    } else {
+      proc = await runner(cmdExe, cmdArgs, { cwd: workdir, env, timeoutMs });
+    }
     const stdout = String(proc?.stdout || "");
     const stderr = String(proc?.stderr || "");
     const exitCode = typeof proc?.exitCode === "number" ? proc.exitCode : 1;

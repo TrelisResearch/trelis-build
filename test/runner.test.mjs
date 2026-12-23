@@ -1,3 +1,5 @@
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -20,6 +22,7 @@ import {
   buildSubscriptionEnv,
   extractReplyText,
   resolveProviderBinary,
+  runCodexAppServerTurn,
   runTurnWithFailover,
 } from "../src/providers.mjs";
 import { ThreadManager } from "../src/threads.mjs";
@@ -555,4 +558,120 @@ test("discoverRecentSessions skips ephemeral .cache and /tmp workdir sessions", 
     found.map((f) => f.sessionId),
     [goodSid],
   );
+});
+
+test("runCodexAppServerTurn drives Codex app-server JSON-RPC for visible sessions and handles resume fallback", async () => {
+  const sentMessages = [];
+  const fakeSpawn = (exe, args) => {
+    assert.equal(exe, "codex");
+    assert.deepEqual(args, ["app-server", "--stdio"]);
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.exitCode = null;
+    child.signalCode = null;
+    child.stdin.on("finish", () => {
+      child.exitCode = 0;
+      queueMicrotask(() => child.emit("close", 0));
+    });
+    child.kill = () => {
+      child.exitCode = 0;
+      queueMicrotask(() => child.emit("close", 0));
+    };
+    let inBuf = "";
+    child.stdin.on("data", (chunk) => {
+      inBuf += chunk.toString("utf8");
+      let nl = inBuf.indexOf("\n");
+      while (nl !== -1) {
+        const msg = JSON.parse(inBuf.slice(0, nl));
+        inBuf = inBuf.slice(nl + 1);
+        sentMessages.push(msg);
+        if (msg.method === "initialize") {
+          child.stdout.write(`${JSON.stringify({ id: msg.id, result: { userAgent: "trelis-build" } })}\n`);
+        } else if (msg.method === "thread/start") {
+          child.stdout.write(`${JSON.stringify({ id: msg.id, result: { thread: { id: "01a2-visible-1" } } })}\n`);
+        } else if (msg.method === "turn/start") {
+          child.stdout.write(`${JSON.stringify({ id: msg.id, result: { turn: { id: "turn-1" } } })}\n`);
+          // Send a server-initiated interactive request to verify we reject it cleanly instead of hanging.
+          child.stdout.write(`${JSON.stringify({ id: 99, method: "item/commandExecution/requestApproval", params: {} })}\n`);
+          child.stdout.write(
+            `${JSON.stringify({
+              method: "item/completed",
+              params: {
+                threadId: "01a2-visible-1",
+                turnId: "turn-1",
+                item: { type: "agentMessage", phase: "final", text: "Visible Codex reply." },
+              },
+            })}\n`,
+          );
+          child.stdout.write(
+            `${JSON.stringify({
+              method: "turn/completed",
+              params: { threadId: "01a2-visible-1", turn: { id: "turn-1", status: "completed" } },
+            })}\n`,
+          );
+        }
+        nl = inBuf.indexOf("\n");
+      }
+    });
+    return child;
+  };
+
+  const res = await runCodexAppServerTurn("codex", "Say hello", {
+    cwd: "/tmp/demo",
+    env: {},
+    title: "Voice Codex Chat",
+    model: "gpt-6.3-astra",
+    spawnFn: fakeSpawn,
+  });
+  assert.equal(res.exitCode, 0);
+  assert.equal(res.fallbackToExec, false);
+  const parsed = JSON.parse(res.stdout);
+  assert.equal(parsed.session_id, "01a2-visible-1");
+  assert.equal(parsed.result, "Visible Codex reply.");
+  assert.equal(sentMessages.some((m) => m.method === "thread/start" && m.params.ephemeral === false), true);
+  assert.equal(
+    sentMessages.some((m) => m.method === "thread/name/set" && m.params.name === "Voice Codex Chat"),
+    true,
+  );
+  assert.equal(sentMessages.some((m) => m.id === 99 && m.error?.code === -32601), true);
+
+  // Resume failure on legacy hidden exec session flags fallbackToExec=true cleanly.
+  const failResumeSpawn = () => {
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.exitCode = null;
+    child.signalCode = null;
+    child.kill = () => {
+      child.exitCode = 1;
+      queueMicrotask(() => child.emit("close", 1));
+    };
+    let inBuf = "";
+    child.stdin.on("data", (chunk) => {
+      inBuf += chunk.toString("utf8");
+      let nl = inBuf.indexOf("\n");
+      while (nl !== -1) {
+        const msg = JSON.parse(inBuf.slice(0, nl));
+        inBuf = inBuf.slice(nl + 1);
+        if (msg.method === "initialize") {
+          child.stdout.write(`${JSON.stringify({ id: msg.id, result: {} })}\n`);
+        } else if (msg.method === "thread/resume") {
+          child.stdout.write(`${JSON.stringify({ id: msg.id, error: { code: -32000, message: "Thread not found" } })}\n`);
+        }
+        nl = inBuf.indexOf("\n");
+      }
+    });
+    return child;
+  };
+  const fb = await runCodexAppServerTurn("codex", "Continue", {
+    cwd: "/tmp/demo",
+    env: {},
+    sessionId: "legacy-exec-id",
+    spawnFn: failResumeSpawn,
+  });
+  assert.equal(fb.exitCode, 1);
+  assert.equal(fb.fallbackToExec, true);
 });
