@@ -446,7 +446,12 @@ export class ThreadManager {
       repo: repoName,
       workdir: repoPath,
       provider: chosenProvider,
-      source: chosenProvider === "antigravity" && process.env.ANTIGRAVITY_LS_ADDRESS ? "app" : "cli",
+      source:
+        chosenProvider === "antigravity" && process.env.ANTIGRAVITY_LS_ADDRESS
+          ? "app"
+          : chosenProvider === "codex"
+            ? "app"
+            : "cli",
       model: String(model || "").trim(),
       session_id: "",
       status: "idle",
